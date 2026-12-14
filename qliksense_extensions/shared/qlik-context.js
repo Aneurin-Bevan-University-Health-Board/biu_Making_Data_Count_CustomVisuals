@@ -109,10 +109,9 @@
     return cache[cacheKey];
   }
 
-  /** One-line stamp: when the visual was generated, by whom, and where. */
+  /** One-line stamp: when the visual was generated, by whom, and where (when known). */
   function stampText(context, date) {
     var ctx = context || EMPTY;
-    if (!ctx.user && !ctx.appName && !ctx.appId) { return ''; }
     var parts = ['Generated ' + formatTimestamp(date)];
     if (ctx.user) { parts.push(ctx.user); }
     if (ctx.appName) { parts.push(ctx.appName); }

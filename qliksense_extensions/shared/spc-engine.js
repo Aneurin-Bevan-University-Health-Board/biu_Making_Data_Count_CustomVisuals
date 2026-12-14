@@ -8,7 +8,7 @@
  * (`abspc/spc.py`) so that Qlik charts, the Python package and the Looker
  * visuals all produce identical control limits and special-cause flags.
  *
- * Supported chart types: XmR (alias "i"), p, u, c, t, g, run.
+ * Supported chart types: I chart ("xmr", alias "i"), p, u, c, t, g, run.
  *
  * The module is written as a UMD wrapper so it can be loaded by RequireJS
  * inside Qlik Sense (`define(["./lib/spc-engine"], ...)`) and by Node.js for
@@ -37,7 +37,9 @@
     WARM_YELLOW: '#FFB81C',
     LIGHT_BLUE: '#41B6E6',
     PALE_GREY: '#E8EDEE',
-    GREEN: '#009639'
+    GREEN: '#009639',
+    PURPLE: '#6424E2',
+    LIGHT_GREY: '#A2ADB5'
   };
 
   var POINT_COLOURS = {
@@ -46,11 +48,15 @@
     CONCERN: NHS_COLOURS.ORANGE,
     // Neutral colour for special-cause points on a plain SPC chart, i.e. one
     // with no improvement direction and therefore no MDC colour scheme
-    SPECIAL_CAUSE: NHS_COLOURS.DARK_BLUE
+    SPECIAL_CAUSE: NHS_COLOURS.PURPLE,
+    COMMON_CAUSE_PLAIN: NHS_COLOURS.LIGHT_GREY
   };
 
   // Minimum number of data points recommended for reliable SPC analysis
   var SPC_MIN_DATA_POINTS = 15;
+
+  // Run length for both the shift rule and the trend rule
+  var DEFAULT_SHIFT_POINTS = 8;
 
   var SUPPORTED_CHART_TYPES = ['xmr', 'p', 'pprime', 'u', 'uprime', 'c', 't', 'g', 'run'];
 
@@ -127,8 +133,9 @@
   }
 
   function normaliseChartType(chartType) {
+    // "I Chart", "t chart" etc. name the same types as "i" and "t"
     var key = (chartType === null || chartType === undefined ? '' : chartType)
-      .toString().trim().toLowerCase();
+      .toString().trim().toLowerCase().replace(/[\s_-]*chart$/, '');
     if (Object.prototype.hasOwnProperty.call(CHART_TYPE_ALIASES, key)) {
       key = CHART_TYPE_ALIASES[key];
     }
@@ -152,21 +159,6 @@
       .toString().trim().toLowerCase();
     if (key === 'high' || key === 'low') { return key; }
     return null;
-  }
-
-  /**
-   * Validate `baseline`, accepting numeric strings and whole floats as Qlik
-   * variables arrive as text (e.g. "20" or "20.0"). Mirrors abspc `_coerce_baseline`.
-   */
-  function coerceBaseline(baseline, fallback) {
-    var value = typeof baseline === 'string' ? baseline.trim() : baseline;
-    var num = typeof value === 'string' && value !== '' ? Number(value) : value;
-    // Qlik nulls arrive as '', '-' or undefined; treat anything non-numeric as unset
-    if (!isNum(num)) { return fallback; }
-    if (num % 1 !== 0 || num < 0) {
-      throw new Error("baseline must be a non-negative integer, got '" + baseline + "'");
-    }
-    return num;
   }
 
   function clipLower(values, minimum) {
@@ -336,7 +328,10 @@
       ucl: filled(n, back(meanT + SIGMA_MULTIPLIER * meanMr)),
       lcl: filled(n, back(meanT - SIGMA_MULTIPLIER * meanMr)),
       uwl: filled(n, back(meanT + WARN_MULTIPLIER * meanMr)),
-      lwl: filled(n, back(meanT - WARN_MULTIPLIER * meanMr))
+      lwl: filled(n, back(meanT - WARN_MULTIPLIER * meanMr)),
+      // The back-transform is not linear, so 1 sigma is taken on the transformed scale
+      uzc: filled(n, back(meanT + SIGMA_MULTIPLIER / 3 * meanMr)),
+      lzc: filled(n, back(meanT - SIGMA_MULTIPLIER / 3 * meanMr))
     };
   }
 
@@ -414,7 +409,7 @@
 
     // Zone-C boundaries at 1 sigma, derived from the 3-sigma limits so every
     // chart type exposes them consistently (mirrors abspc/spc.py).
-    if (result.ucl && result.lcl) {
+    if (result.ucl && result.lcl && !result.uzc) {
       result.uzc = result.mean.map(function (m, i) {
         return m + (result.ucl[i] - m) / 3.0;
       });
@@ -444,7 +439,12 @@
     });
   }
 
-  function rule2Shift(values, centre, runLength) {
+  // A run may not cross a rebase: each set of limits starts its counts afresh
+  function samePhase(phase, a, b) {
+    return !phase || phase[a] === phase[b];
+  }
+
+  function rule2Shift(values, centre, runLength, phase) {
     var n = values.length;
     var len = runLength || 8;
     var flags = filled(n, false);
@@ -452,6 +452,7 @@
       var allAbove = true;
       var allBelow = true;
       for (var j = start; j < start + len; j++) {
+        if (!samePhase(phase, start, j)) { allAbove = false; allBelow = false; break; }
         if (!(values[j] > centre[j])) { allAbove = false; }
         if (!(values[j] < centre[j])) { allBelow = false; }
       }
@@ -462,50 +463,52 @@
     return flags;
   }
 
-  function rule3Trend(values, runLength) {
+  /** Points in a run of `runLength` rising (`up`) or falling (`down`) values. */
+  function trendRuns(values, runLength, phase) {
     var n = values.length;
     var len = runLength || 6;
-    var flags = filled(n, false);
+    var up = filled(n, false);
+    var down = filled(n, false);
     for (var start = 0; start <= n - len; start++) {
       var increasing = true;
       var decreasing = true;
       for (var j = start + 1; j < start + len; j++) {
+        if (!samePhase(phase, start, j)) { increasing = false; decreasing = false; break; }
         if (!(values[j] > values[j - 1])) { increasing = false; }
         if (!(values[j] < values[j - 1])) { decreasing = false; }
       }
       if (increasing || decreasing) {
-        for (var k = start; k < start + len; k++) { flags[k] = true; }
+        for (var k = start; k < start + len; k++) {
+          if (increasing) { up[k] = true; } else { down[k] = true; }
+        }
       }
     }
-    return flags;
+    return { up: up, down: down };
   }
 
-  function rule4TwoInThree(values, centre, ucl, lcl, uwl, lwl) {
+  function rule4TwoInThree(values, centre, uwl, lwl) {
     var n = values.length;
     var flags = filled(n, false);
-    var close = new Array(n);
-    var rtm = new Array(n);
+    var beyond = new Array(n);
+    var side = new Array(n);
 
     for (var i = 0; i < n; i++) {
-      var outside = values[i] > ucl[i] || values[i] < lcl[i];
-      close[i] = !outside && (values[i] > uwl[i] || values[i] < lwl[i]);
-      rtm[i] = values[i] > centre[i] ? 1 : (values[i] < centre[i] ? -1 : 0);
+      // As in the MDC tool: points beyond the limits count, and a point on the centre line counts as below it
+      beyond[i] = values[i] > uwl[i] || values[i] < lwl[i];
+      side[i] = values[i] > centre[i] ? 1 : -1;
     }
 
     for (var p = 0; p < n; p++) {
-      if (!close[p]) { continue; }
-      var starts = [p - 2, p - 1, p];
-      for (var s = 0; s < starts.length; s++) {
-        var ws = starts[s];
-        var we = ws + 3;
-        if (ws < 0 || we > n) { continue; }
-        var closeCount = 0;
-        var rtmSum = 0;
-        for (var j = ws; j < we; j++) {
-          if (close[j]) { closeCount++; }
-          rtmSum += rtm[j];
+      if (!beyond[p]) { continue; }
+      for (var ws = p - 2; ws <= p; ws++) {
+        if (ws < 0 || ws + 3 > n) { continue; }
+        var beyondCount = 0;
+        var sideSum = 0;
+        for (var j = ws; j < ws + 3; j++) {
+          if (beyond[j]) { beyondCount++; }
+          sideSum += side[j];
         }
-        if (closeCount >= 2 && Math.abs(rtmSum) === 3) {
+        if (beyondCount >= 2 && Math.abs(sideSum) === 3) {
           flags[p] = true;
           break;
         }
@@ -516,16 +519,24 @@
 
   /**
    * Apply NHS MDC rules 1-4 to a calculated series.
-   * @returns {Object} `{rule1, rule2, rule3, rule4, specialCause}` boolean arrays.
+   * @param {Object} result Output of `calculateControlLimits` or
+   *   `rebaseControlLimits`; shift and trend runs restart at each rebase.
+   * @param {number} [shiftPoints] Run length for both the shift and the trend
+   *   rule (default 8).
+   * @returns {Object} `{rule1, rule2, rule3, rule4, trendUp, trendDown,
+   *   specialCause}` boolean arrays.
    */
-  function detectSpecialCauses(result) {
+  function detectSpecialCauses(result, shiftPoints) {
+    var runLength = coerceCount(shiftPoints, DEFAULT_SHIFT_POINTS, 2, 'shiftPoints');
     var values = result.values;
+    var phase = result.rebasePhase;
     var rule1 = rule1Astronomical(values, result.ucl, result.lcl);
-    var rule2 = rule2Shift(values, result.mean, 8);
-    var rule3 = rule3Trend(values, 6);
+    var rule2 = rule2Shift(values, result.mean, runLength, phase);
+    var trend = trendRuns(values, runLength, phase);
+    var rule3 = trend.up.map(function (up, i) { return up || trend.down[i]; });
     var hasWarnings = !!(result.uwl && result.lwl);
     var rule4 = hasWarnings
-      ? rule4TwoInThree(values, result.mean, result.ucl, result.lcl, result.uwl, result.lwl)
+      ? rule4TwoInThree(values, result.mean, result.uwl, result.lwl)
       : filled(values.length, false);
 
     return {
@@ -533,6 +544,8 @@
       rule2: rule2,
       rule3: rule3,
       rule4: rule4,
+      trendUp: trend.up,
+      trendDown: trend.down,
       specialCause: values.map(function (v, i) {
         return rule1[i] || rule2[i] || rule3[i] || rule4[i];
       })
@@ -540,13 +553,15 @@
   }
 
   /**
-   * Run-chart signals: shift (8+ points one side of the median) and
-   * trend (6+ consecutive rises or falls).
+   * Run-chart signals: shift (`shiftPoints`+ points one side of the median)
+   * and trend (`shiftPoints`+ consecutive rises or falls), default 8.
    */
-  function detectRunChartSignals(result) {
+  function detectRunChartSignals(result, shiftPoints) {
+    var runLength = coerceCount(shiftPoints, DEFAULT_SHIFT_POINTS, 2, 'shiftPoints');
     var values = result.values;
-    var runShift = rule2Shift(values, result.mean, 8);
-    var runTrend = rule3Trend(values, 6);
+    var runShift = rule2Shift(values, result.mean, runLength);
+    var trend = trendRuns(values, runLength);
+    var runTrend = trend.up.map(function (up, i) { return up || trend.down[i]; });
     var signal = values.map(function (v, i) { return runShift[i] || runTrend[i]; });
     return {
       runShift: runShift,
@@ -557,6 +572,8 @@
       rule2: runShift,
       rule3: runTrend,
       rule4: filled(values.length, false),
+      trendUp: trend.up,
+      trendDown: trend.down,
       specialCause: signal
     };
   }
@@ -565,69 +582,49 @@
   // Point colouring
   // -------------------------------------------------------------------------
 
-  function trendIsRising(allValues, trendFlags, idx) {
-    // Prefer the next point so the first point of a run takes the run's direction
-    if (idx < allValues.length - 1 && trendFlags[idx + 1]) {
-      return allValues[idx + 1] > allValues[idx];
-    }
-    if (idx > 0) { return allValues[idx] > allValues[idx - 1]; }
-    return allValues[idx + 1] > allValues[idx];
+  /**
+   * Side of the centre line a special-cause point signals: 'high', 'low', or
+   * 'both' for a point shared by a rising and a falling trend. As in the MDC
+   * tool, a trend outranks a shift, 2-of-3 or a point outside the limits.
+   */
+  function signalSide(signals, values, mean, idx) {
+    var up = !!(signals.trendUp && signals.trendUp[idx]);
+    var down = !!(signals.trendDown && signals.trendDown[idx]);
+    if (up && down) { return 'both'; }
+    if (up || down) { return up ? 'high' : 'low'; }
+    return values[idx] > mean[idx] ? 'high' : 'low';
   }
 
-  function isHighSignal(value, mean, ucl, isRule1, trendFlags, allValues, idx) {
-    if (isRule1) { return value > ucl; }
-    // A trend is coloured by its slope even inside a shift, so a fall from a peak is never an improvement
-    if (trendFlags[idx]) { return trendIsRising(allValues, trendFlags, idx); }
-    return value > mean;
+  function isImprovementSide(side, direction) {
+    // The MDC tool draws improvement markers over concern markers
+    return side === 'both' || side === (direction === 'high' ? 'high' : 'low');
   }
 
   /**
-   * Determine the NHS MDC colour for every data point.
-   * Mirrors `determine_point_colours` in abspc/spc.py.
+   * Determine the NHS MDC colour for every data point from the improvement
+   * direction alone; a target never changes a point's colour.
    *
    * With no improvement direction the Making Data Count colour scheme does
    * not apply: special-cause points take the neutral `SPECIAL_CAUSE` colour.
    */
-  function determinePointColours(result, signals, improvementDirection, target) {
+  function determinePointColours(result, signals, improvementDirection) {
     var direction = normaliseDirection(improvementDirection);
     var values = result.values;
-    var mean = result.mean;
-    var ucl = result.ucl || filled(values.length, Infinity);
-    var hasTarget = isNum(target) || (Array.isArray(target) && target.length === values.length);
-    var isDynamicTarget = Array.isArray(target);
     var colours = [];
 
     for (var i = 0; i < values.length; i++) {
       if (!signals.specialCause[i]) {
-        colours.push(POINT_COLOURS.COMMON_CAUSE);
-        continue;
-      }
-
-      if (direction === null) {
-        // Plain SPC chart - no Making Data Count colour coding
+        colours.push(direction === null
+          ? POINT_COLOURS.COMMON_CAUSE_PLAIN
+          : POINT_COLOURS.COMMON_CAUSE);
+      } else if (direction === null) {
         colours.push(POINT_COLOURS.SPECIAL_CAUSE);
-        continue;
-      }
-
-      var high = isHighSignal(
-        values[i], mean[i], ucl[i],
-        signals.rule1[i], signals.rule3,
-        values, i
-      );
-
-      var isImprovement;
-      if (hasTarget) {
-        var targetValue = isDynamicTarget ? target[i] : target;
-        isImprovement = direction === 'high'
-          ? (values[i] >= targetValue) || high
-          : (values[i] <= targetValue) || !high;
       } else {
-        isImprovement = direction === 'high' ? high : !high;
+        colours.push(isImprovementSide(signalSide(signals, values, result.mean, i), direction)
+          ? POINT_COLOURS.IMPROVEMENT
+          : POINT_COLOURS.CONCERN);
       }
-
-      colours.push(isImprovement ? POINT_COLOURS.IMPROVEMENT : POINT_COLOURS.CONCERN);
     }
-
     return colours;
   }
 
@@ -635,109 +632,243 @@
   // Auto-rebasing
   // -------------------------------------------------------------------------
 
-  function findShiftStart(values, mean, improvementDirection, runLength, rebaseOn, minStart) {
-    var n = values.length;
-    var improvementSide = [];
-    var worseningSide = [];
-    for (var i = 0; i < n; i++) {
-      var high = values[i] > mean[i];
-      var low = values[i] < mean[i];
-      improvementSide.push(improvementDirection === 'high' ? high : low);
-      worseningSide.push(improvementDirection === 'high' ? low : high);
-    }
-
-    var masks;
-    if (rebaseOn === 'improvement') { masks = [improvementSide]; }
-    else if (rebaseOn === 'worsening') { masks = [worseningSide]; }
-    else { masks = [improvementSide, worseningSide]; }
-
-    for (var start = Math.max(minStart || 0, 0); start <= n - runLength; start++) {
-      for (var m = 0; m < masks.length; m++) {
-        var all = true;
-        for (var j = start; j < start + runLength; j++) {
-          if (!masks[m][j]) { all = false; break; }
-        }
-        if (all) { return start; }
-      }
-    }
-    return null;
-  }
-
-  function writePhase(target, source, from) {
-    ['values', 'mean', 'ucl', 'lcl', 'uwl', 'lwl', 'uzc', 'lzc'].forEach(function (key) {
-      if (!source[key] || !target[key]) { return; }
-      for (var i = 0; i < source[key].length; i++) {
-        target[key][from + i] = source[key][i];
-      }
-    });
-  }
-
   /**
-   * Recalculate control limits per phase when a sustained shift is detected.
-   * Mirrors `rebase_control_limits` in abspc/spc.py.
+   * Re-establish control limits with the Stable Shift Algorithm (Woodcock,
+   * O'Connor & Bell, BMJ Qual Saf 2025; R package autospc).
    *
    * @param {number[]} values Measured values.
    * @param {string} chartType Any supported type except "run".
-   * @param {Object} [options] `subgroupSizes`, `improvementDirection`,
-   *   `minPhaseLength` (default 8), `rebaseOn` (improvement|worsening|any),
-   *   `baseline` (default 15).
+   * @param {Object} [options] `subgroupSizes`, `baselineLength` (points in the
+   *   first set of limits, default periodMin), `periodMin` (points per later
+   *   set of limits, default 21) and `shiftRuleThreshold` (default 8).
+   * @returns {Object} Limits as `calculateControlLimits`, plus `rebasePhase`,
+   *   `calcPeriod` (true where a point was used to calculate its limits) and
+   *   `rebaseLog` (the algorithm's decisions).
    */
   function rebaseControlLimits(values, chartType, options) {
-    var opts = options || {};
     var key = normaliseChartType(chartType);
     if (key === 'run') {
       throw new Error('Auto-rebasing is not supported for run charts');
     }
+    return rebaseStableShift(values, key, options || {});
+  }
 
-    var direction = opts.improvementDirection === 'low' ? 'low' : 'high';
-    var rebaseOn = opts.rebaseOn || 'improvement';
-    if (['improvement', 'worsening', 'any'].indexOf(rebaseOn) === -1) {
-      throw new Error("rebaseOn must be one of 'improvement', 'worsening', 'any'");
+  /** Whole number >= minimum, accepting Qlik's text values; `fallback` when unset. */
+  function coerceCount(value, fallback, minimum, name) {
+    var raw = typeof value === 'string' ? value.trim() : value;
+    var num = typeof raw === 'string' && raw !== '' ? Number(raw) : raw;
+    if (!isNum(num)) { return fallback; }
+    if (num % 1 !== 0 || num < minimum) {
+      throw new Error(name + ' must be a whole number of at least ' + minimum + ", got '" + value + "'");
     }
-    var minPhaseLength = isNum(opts.minPhaseLength) ? Math.round(opts.minPhaseLength) : 8;
-    if (minPhaseLength < 2) {
-      throw new Error('minPhaseLength must be at least 2');
+    return num;
+  }
+
+  function runSides(values, centre) {
+    return values.map(function (v) {
+      // A missing point or one on the centre line ends a run
+      if (!isNum(v) || !isNum(centre) || v === centre) { return 0; }
+      return v > centre ? 1 : -1;
+    });
+  }
+
+  function forwardRunLengths(sides) {
+    var out = filled(sides.length, 0);
+    for (var i = sides.length - 1; i >= 0; i--) {
+      if (sides[i] === 0) { continue; }
+      out[i] = i + 1 < sides.length && sides[i + 1] === sides[i] ? out[i + 1] + 1 : 1;
     }
-    var baseline = coerceBaseline(opts.baseline, 15);
+    return out;
+  }
 
-    var subgroupSizes = opts.subgroupSizes;
-    function limitsFor(from, to) {
-      return calculateControlLimits(values.slice(from, to), key, {
-        subgroupSizes: subgroupSizes ? subgroupSizes.slice(from, to) : undefined
-      });
+  /**
+   * Stable Shift Algorithm (Woodcock, O'Connor & Bell, BMJ Qual Saf 2025;
+   * R package autospc). Returns the calculation periods and a decision log.
+   */
+  function stableShiftPeriods(values, centreOf, periodMin, baselineLength, threshold) {
+    var n = values.length;
+    if (n < periodMin) {
+      return {
+        periods: [[0, n]],
+        log: ['Fewer than ' + periodMin + ' points: one set of limits from all ' + n + ' points.']
+      };
     }
 
-    var result = limitsFor(0, values.length);
-    result.rebasePhase = filled(values.length, 0);
-
-    var phase = 0;
-    var phaseStart = 0;
+    var base = Math.min(baselineLength, n);
+    var periods = [[0, base]];
+    var log = ['Limits established from points 1-' + base + '.'];
+    var centre = centreOf(0, base);
+    var counter = base;
 
     for (;;) {
-      var relIdx = findShiftStart(
-        result.values.slice(phaseStart),
-        result.mean.slice(phaseStart),
-        direction, minPhaseLength, rebaseOn, baseline
-      );
-      if (relIdx === null || relIdx === 0) { break; }
-
-      var absRebase = phaseStart + relIdx;
-      if (values.length - absRebase < minPhaseLength) { break; }
-
-      // Recalculate the now-closed phase using only its own data
-      if (absRebase - phaseStart >= 2) {
-        writePhase(result, limitsFor(phaseStart, absRebase), phaseStart);
+      if (n - counter < periodMin) {
+        log.push('Insufficient remaining data to re-establish limits.');
+        break;
       }
-      // Recalculate the new phase from the raw data
-      writePhase(result, limitsFor(absRebase, values.length), absRebase);
 
-      phase += 1;
-      for (var i = absRebase; i < values.length; i++) {
-        result.rebasePhase[i] = phase;
+      var sides = runSides(values, centre);
+      var runs = forwardRunLengths(sides);
+      var start = -1;
+      for (var i = counter; i < n; i++) {
+        if (runs[i] >= threshold) { start = i; break; }
       }
-      phaseStart = absRebase;
+      if (start === -1) {
+        log.push('No further shift rule breaks.');
+        break;
+      }
+      if (n - start < periodMin) {
+        log.push('Shift at point ' + (start + 1) + ', but fewer than ' + periodMin +
+          ' points remain to form new limits.');
+        break;
+      }
+
+      var direction = sides[start];
+      var stop = start + periodMin;
+      var candidateCentre = centreOf(start, stop);
+      var candSides = runSides(values, candidateCentre);
+      var candRuns = forwardRunLengths(candSides);
+
+      // Runs are measured into later data, so overhanging reversions count
+      var opposing = false;
+      for (var j = start; j < stop; j++) {
+        if (candSides[j] === -direction && candRuns[j] >= threshold) { opposing = true; break; }
+      }
+      if (opposing) {
+        log.push('Shift at point ' + (start + 1) + ' rejected: it reverts within the candidate period.');
+        counter = start + 1;
+        continue;
+      }
+
+      var last = stop - 1;
+      if (candSides[last] === -direction) {
+        var runStart = last;
+        while (runStart > start && candSides[runStart - 1] === candSides[last]) { runStart--; }
+        if (runStart + candRuns[runStart] >= n) {
+          log.push('Shift at point ' + (start + 1) + ' not yet confirmed: the final run of the ' +
+            'candidate period could still become a reversion. Waiting for more data.');
+          break;
+        }
+      }
+
+      periods.push([start, stop]);
+      log.push('Shift at point ' + (start + 1) + ' accepted: limits re-established from points ' +
+        (start + 1) + '-' + stop + '.');
+      centre = candidateCentre;
+      counter = stop;
     }
 
+    return { periods: periods, log: log };
+  }
+
+  /**
+   * Centre line and per-point limit function for limits calculated from
+   * `plotted[start, stop)`. `plotted` is already on the chart's scale.
+   */
+  function periodModel(key, plotted, sizes, start, stop) {
+    if (DENOMINATOR_CHART_TYPES.indexOf(key) === -1) {
+      var r = calculateControlLimits(plotted.slice(start, stop), key);
+      return {
+        centre: r.mean[0],
+        at: function () {
+          return {
+            ucl: r.ucl[0], lcl: r.lcl[0], uwl: r.uwl[0], lwl: r.lwl[0],
+            uzc: r.uzc[0], lzc: r.lzc[0]
+          };
+        }
+      };
+    }
+
+    var isProportion = key === 'p' || key === 'pprime';
+    var weighted = 0;
+    for (var i = start; i < stop; i++) {
+      if (isNum(plotted[i])) { weighted += plotted[i] * sizes[i]; }
+    }
+    var centre = weighted / nanSum(sizes.slice(start, stop));
+    var unitSigma = function (size) {
+      return Math.sqrt((isProportion ? centre * (1 - centre) : centre) / size);
+    };
+    var sigmaZ = key === 'pprime' || key === 'uprime'
+      ? laneySigmaZ({
+        series: plotted.slice(start, stop),
+        centre: centre,
+        sigma: sizes.slice(start, stop).map(unitSigma)
+      })
+      : 1;
+
+    return {
+      centre: centre,
+      at: function (index) {
+        var sigma = unitSigma(sizes[index]) * sigmaZ;
+        return {
+          ucl: centre + 3 * sigma,
+          lcl: centre - 3 * sigma,
+          uwl: centre + 2 * sigma,
+          lwl: centre - 2 * sigma,
+          uzc: centre + sigma,
+          lzc: centre - sigma
+        };
+      }
+    };
+  }
+
+  function rebaseStableShift(values, key, opts) {
+    var periodMin = coerceCount(opts.periodMin, 21, 2, 'periodMin');
+    var baselineLength = coerceCount(opts.baselineLength, periodMin, 2, 'baselineLength');
+    var threshold = coerceCount(opts.shiftRuleThreshold, 8, 2, 'shiftRuleThreshold');
+
+    // The full-series pass validates the inputs and converts counts to
+    // proportions / rates once, so short slices are never re-detected.
+    var full = calculateControlLimits(values, key, { subgroupSizes: opts.subgroupSizes });
+    var plotted = full.values;
+    var sizes = opts.subgroupSizes;
+    var n = plotted.length;
+
+    var models = {};
+    function modelFor(start, stop) {
+      var id = start + ':' + stop;
+      if (!models[id]) { models[id] = periodModel(key, plotted, sizes, start, stop); }
+      return models[id];
+    }
+
+    var found = stableShiftPeriods(
+      plotted,
+      function (start, stop) { return modelFor(start, stop).centre; },
+      periodMin, baselineLength, threshold
+    );
+
+    var result = {
+      values: plotted,
+      mean: new Array(n), ucl: new Array(n), lcl: new Array(n),
+      uwl: new Array(n), lwl: new Array(n), uzc: new Array(n), lzc: new Array(n),
+      rebasePhase: filled(n, 0),
+      calcPeriod: filled(n, false),
+      rebaseLog: found.log,
+      chartType: key
+    };
+
+    var periods = found.periods;
+    periods.forEach(function (period, phase) {
+      var model = modelFor(period[0], period[1]);
+      var displayEnd = phase + 1 < periods.length ? periods[phase + 1][0] : n;
+      for (var i = period[0]; i < displayEnd; i++) {
+        var limits = model.at(i);
+        result.mean[i] = model.centre;
+        result.ucl[i] = limits.ucl;
+        result.lcl[i] = limits.lcl;
+        result.uwl[i] = limits.uwl;
+        result.lwl[i] = limits.lwl;
+        result.uzc[i] = limits.uzc;
+        result.lzc[i] = limits.lzc;
+        result.rebasePhase[i] = phase;
+        result.calcPeriod[i] = i < period[1];
+      }
+    });
+
+    if (key !== 'xmr') {
+      result.lcl = clipLower(result.lcl, 0);
+      result.lwl = clipLower(result.lwl, 0);
+      result.lzc = clipLower(result.lzc, 0);
+    }
     return result;
   }
 
@@ -750,7 +881,9 @@
     improvement_high: 'Special-cause variation \u2014 Improvement (high)',
     improvement_low: 'Special-cause variation \u2014 Improvement (low)',
     concern_high: 'Special-cause variation \u2014 Concern (high)',
-    concern_low: 'Special-cause variation \u2014 Concern (low)'
+    concern_low: 'Special-cause variation \u2014 Concern (low)',
+    neither_high: 'Special-cause variation \u2014 High (no improvement direction)',
+    neither_low: 'Special-cause variation \u2014 Low (no improvement direction)'
   };
 
   var ASSURANCE_LABELS = {
@@ -761,33 +894,22 @@
   };
 
   /**
-   * Classify the overall variation using the most recent special-cause point.
-   * Without an improvement direction the MDC classification does not apply,
-   * so `common_cause` is returned.
+   * Classify the variation icon from the latest point, as the MDC tool does:
+   * common cause unless the latest point itself is special cause. Without an
+   * improvement direction the special cause is `neither_high` / `neither_low`.
    */
   function determineVariationType(result, signals, improvementDirection) {
     var direction = normaliseDirection(improvementDirection);
-    if (direction === null) { return 'common_cause'; }
-    if (!signals || !signals.specialCause) { return 'common_cause'; }
+    var last = signals && signals.specialCause ? signals.specialCause.length - 1 : -1;
+    if (last < 0 || !signals.specialCause[last]) { return 'common_cause'; }
 
-    var lastIdx = -1;
-    for (var i = signals.specialCause.length - 1; i >= 0; i--) {
-      if (signals.specialCause[i]) { lastIdx = i; break; }
+    // Classified exactly as the latest point is coloured, so icon and chart agree
+    var side = signalSide(signals, result.values, result.mean, last);
+    if (direction === null) { return side === 'low' ? 'neither_low' : 'neither_high'; }
+    if (isImprovementSide(side, direction)) {
+      return direction === 'high' ? 'improvement_high' : 'improvement_low';
     }
-    if (lastIdx === -1) { return 'common_cause'; }
-
-    // Classify the latest signal exactly as its point is coloured, so icon and chart agree
-    var values = result.values;
-    var ucl = result.ucl || filled(values.length, Infinity);
-    var valueIsHigh = isHighSignal(
-      values[lastIdx], result.mean[lastIdx], ucl[lastIdx],
-      !!(signals.rule1 && signals.rule1[lastIdx]), signals.rule3 || [],
-      values, lastIdx
-    );
-    if (direction === 'high') {
-      return valueIsHigh ? 'improvement_high' : 'concern_low';
-    }
-    return valueIsHigh ? 'concern_high' : 'improvement_low';
+    return direction === 'high' ? 'concern_low' : 'concern_high';
   }
 
   /**
@@ -894,7 +1016,7 @@
     }
     return {
       chartType: 'xmr',
-      reasoning: 'Continuous or negative values suggest individual measurements (XmR)'
+      reasoning: 'Continuous or negative values suggest individual measurements (I chart)'
     };
   }
 
@@ -931,8 +1053,12 @@
    *   - improvementDirection: 'high' (default), 'low' or null / 'none' for a
    *     plain SPC chart with no Making Data Count colours or icons
    *   - target: number or null
-   *   - autoRebase: boolean (default false)
-   *   - rebaseOn / baseline / minPhaseLength: rebasing controls
+   *   - autoRebase: boolean (default false); limits are re-established with
+   *     the Stable Shift Algorithm
+   *   - baseline: points in the first set of limits (default periodMin)
+   *   - periodMin: points per later set of limits (default 21)
+   *   - shiftPoints: run length for the shift rule, the trend rule and
+   *     rebasing (default 8). `minPhaseLength` is accepted as an older name.
    * @returns {Object} Analysis containing values, limits, signals, colours,
    *   variation and assurance classifications and summary statistics.
    */
@@ -975,26 +1101,30 @@
     );
     var isMdc = direction !== null;
     var target = parseTarget(opts.target);
+    var shiftPoints = coerceCount(
+      opts.shiftPoints,
+      coerceCount(opts.minPhaseLength, DEFAULT_SHIFT_POINTS, 2, 'minPhaseLength'),
+      2, 'shiftPoints'
+    );
 
     var result;
     if (opts.autoRebase && chartType !== 'run') {
       result = rebaseControlLimits(values, chartType, {
-        subgroupSizes: subgroupSizes,
-        improvementDirection: direction || 'high',
-        // Without an improvement direction there is no improving side to
-        // rebase on, so any sustained shift is treated equally
-        rebaseOn: isMdc ? opts.rebaseOn : 'any',
-        baseline: opts.baseline,
-        minPhaseLength: opts.minPhaseLength
+        periodMin: opts.periodMin,
+        baselineLength: opts.baseline,
+        shiftRuleThreshold: shiftPoints,
+        subgroupSizes: subgroupSizes
       });
     } else {
       result = calculateControlLimits(values, chartType, { subgroupSizes: subgroupSizes });
       result.rebasePhase = filled(values.length, 0);
+      result.calcPeriod = filled(values.length, true);
+      result.rebaseLog = [];
     }
 
     var signals = chartType === 'run'
-      ? detectRunChartSignals(result)
-      : detectSpecialCauses(result);
+      ? detectRunChartSignals(result, shiftPoints)
+      : detectSpecialCauses(result, shiftPoints);
 
     var variationType = determineVariationType(result, signals, direction);
     var assuranceType = chartType === 'run'
@@ -1016,8 +1146,10 @@
       uzc: result.uzc || null,
       lzc: result.lzc || null,
       rebasePhase: result.rebasePhase,
+      calcPeriod: result.calcPeriod,
+      rebaseLog: result.rebaseLog,
       signals: signals,
-      colours: determinePointColours(result, signals, direction, target),
+      colours: determinePointColours(result, signals, direction),
       variation: variationType,
       variationLabel: VARIATION_LABELS[variationType],
       assurance: assuranceType,
@@ -1026,6 +1158,7 @@
       isMdc: isMdc,
       mdcCompliance: compliance,
       target: target,
+      shiftPoints: shiftPoints,
       rulesTriggered: {
         R1: signals.rule1.filter(Boolean).length,
         R2: signals.rule2.filter(Boolean).length,
@@ -1042,6 +1175,7 @@
     NHS_COLOURS: NHS_COLOURS,
     POINT_COLOURS: POINT_COLOURS,
     SPC_MIN_DATA_POINTS: SPC_MIN_DATA_POINTS,
+    DEFAULT_SHIFT_POINTS: DEFAULT_SHIFT_POINTS,
     SUPPORTED_CHART_TYPES: SUPPORTED_CHART_TYPES,
     VARIATION_LABELS: VARIATION_LABELS,
     ASSURANCE_LABELS: ASSURANCE_LABELS,

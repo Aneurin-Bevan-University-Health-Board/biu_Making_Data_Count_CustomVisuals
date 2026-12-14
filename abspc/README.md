@@ -246,11 +246,17 @@ fig, ax = plot_spc_chart(
 
 ---
 
-### Auto-Rebase on a Sustained Shift
+### Auto-Rebase — Stable Shift Algorithm
 
-When a run of `min_phase_length` (default **8**) consecutive points falls on
-one side of the mean — the NHS MDC **shift** rule — control limits can be
-automatically recalculated for the new phase:
+With `auto_rebase=True` control limits are re-established using the **Stable
+Shift Algorithm** (Woodcock, O'Connor & Bell, *BMJ Quality & Safety* 2025,
+doi:10.1136/bmjqs-2025-019263 — the method behind the R package
+[autospc](https://github.com/HorridTom/autospc)). Limits are only
+re-established when a shift of 8+ points (either direction) lasts a full
+`period_min` points without reverting; each set of limits is then fixed to
+the points it was calculated from and extended forwards, so adding data never
+changes earlier limits. See the [main README](../README.md#re-establishing-control-limits--the-stable-shift-algorithm)
+for the full algorithm.
 
 ```python
 fig, ax = plot_spc_chart(
@@ -258,10 +264,12 @@ fig, ax = plot_spc_chart(
     chart_type="XmR",          # or "I" — the Individuals chart, an alias of XmR
     improvement_direction="high",
     auto_rebase=True,
-    rebase_on="any",            # "improvement" (default) | "worsening" | "any"
-    baseline=15,                # min points per phase before a rebase is allowed
+    period_min=24,              # 21 (default) suits daily data, 24 monthly
 )
 ```
+
+Extended limits are drawn lighter than the limits over their own calculation
+period.
 
 ![Auto-Rebase](https://raw.githubusercontent.com/Aneurin-Bevan-University-Health-Board/biu_Making_Data_Count_CustomVisuals/main/docs/images/chart_auto_rebase.png)
 
@@ -270,20 +278,20 @@ Use `rebase_control_limits` for programmatic access without plotting:
 ```python
 from abspc import rebase_control_limits
 
-result = rebase_control_limits(
-    data, chart_type="XmR", improvement_direction="high",
-    rebase_on="any", baseline=15,
-)
+result = rebase_control_limits(data, chart_type="XmR", period_min=24)
+print(result[["value", "mean", "ucl", "lcl", "rebase_phase", "in_calculation_period"]])
+print("\n".join(result.attrs["rebase_log"]))   # why each shift was accepted / rejected
 ```
 
-* **`rebase_on`** — which direction of sustained shift triggers a rebase:
-  `"improvement"` (in `improvement_direction`), `"worsening"` (away from it),
-  or `"any"` (either side; the earliest qualifying shift is used).
-* **`baseline`** — the minimum number of points that must accumulate within a
-  phase before a rebase is permitted (default `15`). A larger baseline
-  absorbs early shifts.
+* **`period_min`** — points used to calculate each set of limits (default
+  `21`); `baseline_length` overrides the first period only.
+* **`shift_rule_threshold`** — run length that counts as a shift (default `8`).
+* **`method="legacy"`** — the earlier behaviour: limits recalculated from each
+  `min_phase_length`-point shift to the end of the data, with `rebase_on`
+  (`"improvement"` / `"worsening"` / `"any"`) and `baseline` (default `15`).
+  Pass `rebase_method="legacy"` to `plot_spc_chart`.
 
-> Auto-rebase is supported for XmR / I, p, u, and c charts (not run charts).
+> Auto-rebase is supported for XmR / I, p, u, c, t and g charts (not run charts).
 
 ---
 
@@ -367,7 +375,7 @@ Four NHS MDC rules (aligned with NHSRplotthedots):
 |------|------|-------------|
 | **1** | Astronomical point | Single value outside 3σ limits |
 | **2** | Shift | ≥ 8 consecutive points above or below the mean |
-| **3** | Trend | ≥ 6 consecutive points all rising or all falling |
+| **3** | Trend | ≥ 8 consecutive points all rising or all falling (`shift_points`, shared with rule 2) |
 | **4** | Two-in-three | 2 of 3 consecutive points in the warning zone |
 
 Use the detection functions directly:
@@ -408,8 +416,10 @@ fig, ax = plot_spc_chart(
     show_legend=True,
     change_points=None,
     auto_rebase=False,
-    rebase_on="improvement",        # "improvement" | "worsening" | "any"
-    baseline=15,                    # min points per phase before rebasing
+    rebase_on="improvement",        # legacy method only
+    baseline=15,                    # legacy method only
+    rebase_method="stable_shift",   # "stable_shift" | "legacy"
+    period_min=21,                  # stable shift: points per set of limits
     date_format=None,
     logo_path=None,
     logo_zoom=0.07,
@@ -439,9 +449,11 @@ fig, ax = plot_spc_chart(
 | `figsize` | `tuple` | `(12, 5)` | Figure size in inches. Ignored when `ax` is provided. |
 | `show_legend` | `bool` | `True` | Add a colour legend. |
 | `change_points` | `list[dict] \| None` | `None` | Vertical annotation lines. Each dict needs `"x"` and `"label"`. |
-| `auto_rebase` | `bool` | `False` | Auto-detect a sustained shift and recalculate limits. |
-| `rebase_on` | `str` | `"improvement"` | Shift direction that triggers a rebase: `"improvement"`, `"worsening"`, or `"any"`. |
-| `baseline` | `int` | `15` | Minimum points per phase before a rebase is permitted. |
+| `auto_rebase` | `bool` | `False` | Re-establish limits when the process shifts. |
+| `rebase_on` | `str` | `"improvement"` | Legacy only: shift direction that triggers a rebase: `"improvement"`, `"worsening"`, or `"any"`. |
+| `baseline` | `int` | `15` | Legacy only: minimum points per phase before a rebase is permitted. |
+| `rebase_method` | `str` | `"stable_shift"` | `"stable_shift"` (Stable Shift Algorithm) or `"legacy"`. |
+| `period_min` | `int` | `21` | Stable shift: points per set of limits (24 for monthly data). |
 | `date_format` | `str \| None` | `None` | `strftime`-style format for datetime x-axis. |
 | `logo_path` | `str \| None` | `None` | Logo image at top-right of figure. |
 | `logo_zoom` | `float` | `0.07` | Logo height as fraction of figure height. |
@@ -501,8 +513,11 @@ Returns the DataFrame extended with `run_shift`, `run_trend`, and `run_signal`.
 
 ### `rebase_control_limits`
 
-Returns the DataFrame with limits recalculated per improvement phase and a
-`rebase_phase` integer column.
+Returns the DataFrame with limits per phase, a `rebase_phase` integer column
+and an `in_calculation_period` boolean column (False where limits are extended
+beyond the points they were calculated from). For the default Stable Shift
+Algorithm, `result.attrs["rebase_log"]` lists every accepted, rejected or
+pending shift.
 
 ### `show_summary`
 

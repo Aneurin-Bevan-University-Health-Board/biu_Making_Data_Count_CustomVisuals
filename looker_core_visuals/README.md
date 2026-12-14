@@ -114,6 +114,17 @@ All four NHS MDC rules are applied automatically:
 3. **Trend** - 6+ consecutive points all increasing or all decreasing
 4. **Two-in-Three** - 2 out of 3 consecutive points in the warning zone
 
+## Summary Table Rephasing
+
+With **Auto Rephase** on, the summary table re-establishes each measure's XmR
+limits using the **Stable Shift Algorithm** (Woodcock, O'Connor & Bell, BMJ
+Quality & Safety 2025, doi:10.1136/bmjqs-2025-019263; the R package
+[autospc](https://github.com/HorridTom/autospc)), the same method as the
+Python package and Qlik extensions. New limits are only accepted when a shift
+of 8+ points lasts a full period without reverting; **Points per set of
+limits** sets that period (21 by default, 24 for monthly data). See the [main
+README](../README.md#re-establishing-control-limits--the-stable-shift-algorithm).
+
 ## File Structure
 
 ```
@@ -185,6 +196,7 @@ General tips: remove nulls, keep data types consistent (all numbers), use ISO da
 
 - [NHS Making Data Count](https://www.england.nhs.uk/publication/making-data-count/)
 - [NHSRplotthedots](https://github.com/nhs-r-community/NHSRplotthedots)
+- [autospc — Stable Shift Algorithm](https://github.com/HorridTom/autospc)
 - [SPC in Healthcare - NHS](https://improvement.nhs.uk/resources/statistical-process-control/)
 
 Developed by Aneurin Bevan University Health Board.

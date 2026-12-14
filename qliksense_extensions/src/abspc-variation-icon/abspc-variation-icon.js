@@ -59,15 +59,16 @@ define([
         autoRebaseMode: 'fixed',
         autoRebase: false,
         autoRebaseExpression: '',
-        rebaseOnMode: 'fixed',
-        rebaseOn: 'improvement',
-        rebaseOnExpression: '',
+        periodMinMode: 'fixed',
+        periodMin: 21,
+        periodMinExpression: '',
         baselineMode: 'fixed',
         baseline: 15,
         baselineExpression: '',
-        minPhaseLengthMode: 'fixed',
-        minPhaseLength: 8,
-        minPhaseLengthExpression: '',
+        shiftPointsMode: 'fixed',
+        shiftPoints: 8,
+        shiftPointsExpression: '',
+        showTitle: true,
         title: '',
         decimals: 2,
         showLabels: true,
@@ -124,6 +125,15 @@ define([
               ? dimensionCount + (hasDenominator ? 2 : 1) : null
           });
 
+          var chartType = propsUi.settingChartType(props);
+          if (chartType === 't') {
+            series = qlikData.toEventIntervals(series);
+            if (!series.values.length) {
+              render.renderMessage(element, 'A t-chart needs at least two events.');
+              return;
+            }
+          }
+
           if (!series.values.length) {
             render.renderMessage(element, 'No numeric values to display.');
             return;
@@ -134,21 +144,23 @@ define([
             : (propsUi.settingBoolean(props, 'useTarget', false)
               ? settingNumber(props, 'target', null) : null);
 
+          var rebase = propsUi.rebaseSettings(props);
           var analysis = engine.analyse(series.values, {
-            chartType: propsUi.settingText(props, 'chartType', 'auto', propsUi.CHART_TYPE_VALUES),
+            chartType: chartType,
             subgroupSizes: series.denominators,
             improvementDirection: propsUi.settingText(
               props, 'improvementDirection', 'high', propsUi.DIRECTION_VALUES
             ),
             target: targetValue,
-            autoRebase: propsUi.settingBoolean(props, 'autoRebase', false),
-            rebaseOn: propsUi.settingText(props, 'rebaseOn', 'improvement', propsUi.REBASE_VALUES),
-            baseline: propsUi.settingValue(props, 'baseline', 15),
-            minPhaseLength: settingNumber(props, 'minPhaseLength', 8)
+            autoRebase: rebase.autoRebase,
+            periodMin: rebase.periodMin,
+            baseline: rebase.baseline,
+            shiftPoints: rebase.shiftPoints
           });
 
           render.renderIconKpi(element, analysis, {
-            title: props.title || hyperCube.qMeasureInfo[0].qFallbackTitle || '',
+            title: props.showTitle === false
+              ? '' : (props.title || hyperCube.qMeasureInfo[0].qFallbackTitle || ''),
             decimals: numberOr(props.decimals, 2),
             formatValue: qlikData.measureFormatter(layout, 0, numberOr(props.decimals, 2)),
             showLabels: props.showLabels !== false,

@@ -206,35 +206,109 @@
     return out;
   }
 
+  function whenAutoRebase(data) {
+    var props = data.props || {};
+    return props.autoRebaseMode === 'expression' || !!props.autoRebase;
+  }
+
+  function merge(target, source) {
+    Object.keys(source).forEach(function (key) { target[key] = source[key]; });
+    return target;
+  }
+
+  /** Property panel items for the shift / trend run length and auto-rebasing, shared by every extension. */
+  function rebaseItems() {
+    var items = {};
+    merge(items, numberItems({
+      key: 'shiftPoints',
+      label: 'Points for a shift or trend',
+      defaultValue: 8,
+      hint: 'Whole number of 2 or more. Used for the shift rule, the trend rule and rebasing.'
+    }));
+    items.shiftPointsHelp = {
+      type: 'string',
+      component: 'text',
+      label: 'A shift is this many points in a row on one side of the centre line; a ' +
+        'trend is this many points in a row each higher (or each lower) than the last.'
+    };
+    merge(items, booleanItems({
+      key: 'autoRebase',
+      label: 'Auto-rebase on sustained shift',
+      defaultValue: false
+    }));
+    items.rebaseHelp = {
+      type: 'string',
+      component: 'text',
+      label: 'The first limits come from the baseline points. Limits are re-established ' +
+        'only when a shift (see points above) lasts a full set of limits without ' +
+        'reverting, and are then fixed to that set (Stable Shift Algorithm, Woodcock ' +
+        'et al., BMJ Qual Saf 2025).',
+      show: whenAutoRebase
+    };
+    merge(items, numberItems({
+      key: 'baseline',
+      label: 'Baseline points',
+      defaultValue: 15,
+      hint: 'Start with = to use a variable, e.g. =$(vBaseline). Must return a whole number of 2 or more.',
+      extraShow: whenAutoRebase
+    }));
+    merge(items, numberItems({
+      key: 'periodMin',
+      label: 'Points per set of limits after a shift',
+      defaultValue: 21,
+      hint: 'Whole number of 2 or more: 21 suits daily data, 24 monthly.',
+      extraShow: whenAutoRebase
+    }));
+    return items;
+  }
+
+  /** Rebasing options for `engine.analyse`, read from the extension props. */
+  function rebaseSettings(props) {
+    // Objects saved before shiftPoints existed carry their run length in minPhaseLength
+    var legacyPoints = settingValue(props, 'minPhaseLength', 8);
+    return {
+      autoRebase: settingBoolean(props, 'autoRebase', false),
+      baseline: settingValue(props, 'baseline', 15),
+      periodMin: settingValue(props, 'periodMin', 21),
+      shiftPoints: settingValue(props, 'shiftPoints', legacyPoints)
+    };
+  }
+
+  var CHART_TYPE_VALUES = [
+    'auto', 'xmr', 'i', 'p', 'pprime', "p'", 'p-prime', 'p_prime',
+    'u', 'uprime', "u'", 'u-prime', 'u_prime', 'c', 't', 'g', 'run'
+  ];
+
+  /** Chart type setting; a trailing "chart" is ignored, so "I Chart" or "T chart" also work. */
+  function settingChartType(props) {
+    var value = String(settingValue(props, 'chartType', 'auto')).trim().toLowerCase()
+      .replace(/[\s_-]*chart$/, '');
+    return CHART_TYPE_VALUES.indexOf(value) === -1 ? 'auto' : value;
+  }
+
   return {
     CHART_TYPE_OPTIONS: [
       { value: 'auto', label: 'Auto-detect' },
-      { value: 'xmr', label: 'XmR (individuals) \u2014 recommended for most measures' },
+      { value: 'xmr', label: 'I chart (individuals) \u2014 recommended for most measures' },
       { value: 'p', label: 'p (proportion) \u2014 needs denominator measure' },
       { value: 'pprime', label: "p' (proportion, large denominators) \u2014 needs denominator measure" },
       { value: 'u', label: 'u (rate per unit) \u2014 needs denominator measure' },
       { value: 'uprime', label: "u' (rate, large denominators) \u2014 needs denominator measure" },
       { value: 'c', label: 'c (count)' },
-      { value: 't', label: 't (time between rare events)' },
+      { value: 't', label: 't (days between rare events) \u2014 measure counts events per date' },
       { value: 'g', label: 'g (opportunities between rare events)' },
       { value: 'run', label: 'Run chart' }
     ],
-    CHART_TYPE_VALUES: [
-      'auto', 'xmr', 'i', 'p', 'pprime', "p'", 'p-prime', 'p_prime',
-      'u', 'uprime', "u'", 'u-prime', 'u_prime', 'c', 't', 'g', 'run'
-    ],
+    CHART_TYPE_VALUES: CHART_TYPE_VALUES,
     DIRECTION_OPTIONS: [
       { value: 'high', label: 'Higher is better' },
       { value: 'low', label: 'Lower is better' },
       { value: 'none', label: 'Not set (plain SPC chart)' }
     ],
     DIRECTION_VALUES: ['high', 'low', 'none'],
-    REBASE_OPTIONS: [
-      { value: 'improvement', label: 'Improvement only' },
-      { value: 'worsening', label: 'Worsening only' },
-      { value: 'any', label: 'Any sustained shift' }
-    ],
-    REBASE_VALUES: ['improvement', 'worsening', 'any'],
+    rebaseItems: rebaseItems,
+    rebaseSettings: rebaseSettings,
+    settingChartType: settingChartType,
     choiceItems: choiceItems,
     numberItems: numberItems,
     booleanItems: booleanItems,

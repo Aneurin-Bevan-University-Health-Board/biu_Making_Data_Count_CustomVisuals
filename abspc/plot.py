@@ -374,6 +374,8 @@ def plot_spc_chart(
     auto_rebase: bool = False,
     rebase_on: str = "improvement",
     baseline: int = 15,
+    rebase_method: str = "stable_shift",
+    period_min: int = 21,
     date_format: str | None = None,
     logo_path: str | None = None,
     logo_zoom: float = 0.07,
@@ -468,22 +470,28 @@ def plot_spc_chart(
                  "label": "Pilot phase", "color": "#005EB8"},
             ]
     auto_rebase : bool, optional
-        When ``True``, automatically detect sustained improvement shifts
-        (≥ 8 consecutive points in *improvement_direction*) and recalculate
-        the mean and control limits for each new phase.  A dashed vertical
-        line is drawn at each detected rebase boundary.  Default ``False``.
+        When ``True``, re-establish the mean and control limits when the
+        process shifts (see *rebase_method*).  A dashed vertical line is
+        drawn at each phase boundary, and limits extended beyond the points
+        they were calculated from are drawn lighter.  Default ``False``.
         Not supported for ``chart_type="run"``; pass ``"run"`` data to
         :func:`plot_run_chart` instead.
     rebase_on : str, optional
-        Which direction of sustained shift triggers an auto-rebase when
-        *auto_rebase* is ``True`` (default ``"improvement"``).  One of
+        Legacy method only.  Which direction of sustained shift triggers an
+        auto-rebase (default ``"improvement"``).  One of
         ``"improvement"`` (shifts in *improvement_direction*), ``"worsening"``
         (shifts away from *improvement_direction*), or ``"any"`` (a sustained
         run on either side of the mean).
     baseline : int, optional
-        Minimum number of points that must accumulate within a phase before an
-        auto-rebase is permitted (default ``15``).  Only used when
-        *auto_rebase* is ``True``.
+        Legacy method only.  Minimum number of points that must accumulate
+        within a phase before an auto-rebase is permitted (default ``15``).
+    rebase_method : str, optional
+        ``"stable_shift"`` (default, the Stable Shift Algorithm used by the
+        *autospc* R package) or ``"legacy"``.  See
+        :func:`~abspc.spc.rebase_control_limits`.
+    period_min : int, optional
+        Stable shift only.  Minimum points per set of limits (default ``21``;
+        use ``24`` for monthly data).
     date_format : str or None, optional
         A ``strftime``-style format string applied to the x-axis when datetime
         values are detected (e.g. ``"%b %Y"`` for *Jan 2024*).  When ``None``
@@ -557,6 +565,8 @@ def plot_spc_chart(
             numerator_col=numerator_col,
             rebase_on=rebase_on,
             baseline=baseline,
+            method=rebase_method,
+            period_min=period_min,
         )
     else:
         result = calculate_control_limits(
@@ -594,13 +604,35 @@ def plot_spc_chart(
         add_shading(ax, x, lcl, ucl, color=shade_color, alpha=0.12)
 
     # --- Control limit lines ------------------------------------------------
-    ax.plot(x, ucl, color=NHS_DARK_BLUE, linewidth=1.2, linestyle="--",
+    # Limits extended beyond their calculation period (stable shift) are lighter
+    in_calc = (
+        result["in_calculation_period"].to_numpy(dtype=bool)
+        if "in_calculation_period" in result.columns
+        else np.ones(len(result), dtype=bool)
+    )
+    if in_calc.all():
+        calc_ucl, calc_lcl, calc_mean = ucl, lcl, mean
+    else:
+        # Display segments start from the last calculation point so lines join up
+        display = ~in_calc
+        display[:-1] |= in_calc[:-1] & ~in_calc[1:]
+        calc_ucl, calc_lcl, calc_mean = (
+            np.where(in_calc, s, np.nan) for s in (ucl, lcl, mean)
+        )
+        ax.plot(x, np.where(display, ucl, np.nan), color=NHS_DARK_BLUE,
+                linewidth=1.2, linestyle="--", alpha=0.4, zorder=3)
+        ax.plot(x, np.where(display, lcl, np.nan), color=NHS_DARK_BLUE,
+                linewidth=1.2, linestyle="--", alpha=0.4, zorder=3)
+        ax.plot(x, np.where(display, mean, np.nan), color=NHS_BLUE,
+                linewidth=1.8, linestyle="-", alpha=0.4, zorder=3)
+
+    ax.plot(x, calc_ucl, color=NHS_DARK_BLUE, linewidth=1.2, linestyle="--",
             label="UCL / LCL", zorder=3)
-    ax.plot(x, lcl, color=NHS_DARK_BLUE, linewidth=1.2, linestyle="--",
+    ax.plot(x, calc_lcl, color=NHS_DARK_BLUE, linewidth=1.2, linestyle="--",
             zorder=3)
 
     # --- Centre line --------------------------------------------------------
-    ax.plot(x, mean, color=NHS_BLUE, linewidth=1.8, linestyle="-",
+    ax.plot(x, calc_mean, color=NHS_BLUE, linewidth=1.8, linestyle="-",
             label="Mean", zorder=3)
 
     # --- Data line (thin grey connector) ------------------------------------

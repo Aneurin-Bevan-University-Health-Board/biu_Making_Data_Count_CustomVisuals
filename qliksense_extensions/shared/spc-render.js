@@ -25,7 +25,7 @@
   var BUILD_LABEL = (buildInfo && buildInfo.label) || '';
 
   var CHART_TYPE_LABELS = {
-    xmr: 'XmR chart',
+    xmr: 'I chart',
     p: 'p chart',
     pprime: "p' chart",
     u: 'u chart',
@@ -72,7 +72,7 @@
     var el = document.createElement('div');
     el.className = 'nhs-mdc-build-stamp';
     el.textContent = label;
-    el.title = (opts && opts.stampTooltip) || BUILD_LABEL;
+    tooltip(el, (opts && opts.stampTooltip) || BUILD_LABEL);
     el.style.fontFamily = 'Arial, Helvetica, sans-serif';
     el.style.fontSize = '9px';
     el.style.color = '#768692';
@@ -81,10 +81,69 @@
     return el;
   }
 
+  // Native title / <title> tooltips are slow and unreliable inside the Qlik
+  // client, so one shared HTML tooltip follows the pointer instead.
+  var TIP_ID = 'nhs-mdc-tooltip';
+
+  function tipNode() {
+    var tip = document.getElementById(TIP_ID);
+    if (tip) { return tip; }
+    tip = document.createElement('div');
+    tip.id = TIP_ID;
+    tip.setAttribute('role', 'tooltip');
+    var style = tip.style;
+    style.position = 'fixed';
+    style.zIndex = '100000';
+    style.pointerEvents = 'none';
+    style.display = 'none';
+    style.maxWidth = '320px';
+    style.padding = '6px 8px';
+    style.borderRadius = '3px';
+    style.background = 'rgba(35,31,32,0.92)';
+    style.color = '#FFFFFF';
+    style.fontFamily = 'Arial, Helvetica, sans-serif';
+    style.fontSize = '12px';
+    style.lineHeight = '1.4';
+    style.whiteSpace = 'pre-line';
+    style.boxShadow = '0 2px 6px rgba(0,0,0,0.25)';
+    document.body.appendChild(tip);
+    return tip;
+  }
+
+  function placeTip(tip, clientX, clientY) {
+    var gap = 14;
+    var x = clientX + gap;
+    var y = clientY + gap;
+    var w = tip.offsetWidth;
+    var h = tip.offsetHeight;
+    var vw = window.innerWidth || document.documentElement.clientWidth;
+    var vh = window.innerHeight || document.documentElement.clientHeight;
+    if (x + w > vw - 4) { x = Math.max(clientX - gap - w, 4); }
+    if (y + h > vh - 4) { y = Math.max(clientY - gap - h, 4); }
+    tip.style.left = x + 'px';
+    tip.style.top = y + 'px';
+  }
+
+  function hideTip() {
+    if (typeof document === 'undefined') { return; }
+    var tip = document.getElementById(TIP_ID);
+    if (tip) { tip.style.display = 'none'; }
+  }
+
   function tooltip(el, content) {
-    var title = svgEl('title');
-    title.textContent = content;
-    el.appendChild(title);
+    if (!content) { return el; }
+    if (!el.getAttribute('aria-label')) { el.setAttribute('aria-label', content); }
+    el.addEventListener('mouseenter', function (event) {
+      var tip = tipNode();
+      tip.textContent = content;
+      tip.style.display = 'block';
+      placeTip(tip, event.clientX, event.clientY);
+    });
+    el.addEventListener('mousemove', function (event) {
+      var tip = document.getElementById(TIP_ID);
+      if (tip && tip.style.display !== 'none') { placeTip(tip, event.clientX, event.clientY); }
+    });
+    el.addEventListener('mouseleave', hideTip);
     return el;
   }
 
@@ -144,6 +203,7 @@
   }
 
   function clearElement(element) {
+    hideTip();
     while (element.firstChild) {
       element.removeChild(element.firstChild);
     }
@@ -173,7 +233,9 @@
     improvement_high: COLOURS.BLUE,
     improvement_low: COLOURS.BLUE,
     concern_high: COLOURS.ORANGE,
-    concern_low: COLOURS.ORANGE
+    concern_low: COLOURS.ORANGE,
+    neither_high: COLOURS.PURPLE,
+    neither_low: COLOURS.PURPLE
   };
 
   var ASSURANCE_ICON_COLOURS = {
@@ -206,7 +268,7 @@
         fill: 'none', stroke: colour, 'stroke-width': 2.4, 'stroke-linecap': 'round'
       }));
     } else {
-      var up = type === 'improvement_high' || type === 'concern_high';
+      var up = type === 'improvement_high' || type === 'concern_high' || type === 'neither_high';
       var tipY = up ? s * 0.26 : s * 0.74;
       var tailY = up ? s * 0.74 : s * 0.26;
       var headOffset = up ? s * 0.18 : -s * 0.18;
@@ -358,29 +420,274 @@
   var ICON_SIZE = 30;
   var ICON_GAP = 6;
 
-  function stepPath(xScale, yScale, series) {
+  function stepPath(xScale, yScale, series, include) {
     var d = '';
+    var drawing = false;
     for (var i = 0; i < series.length; i++) {
+      var y = yScale(series[i]);
+      if ((include && !include(i)) || !isFinite(y)) {
+        drawing = false;
+        continue;
+      }
       var x0 = i === 0 ? xScale(0) : (xScale(i - 1) + xScale(i)) / 2;
       var x1 = i === series.length - 1
         ? xScale(series.length - 1)
         : (xScale(i) + xScale(i + 1)) / 2;
-      var y = yScale(series[i]);
-      d += (i === 0 ? 'M ' : ' L ') + x0 + ' ' + y + ' L ' + x1 + ' ' + y;
+      d += (drawing ? ' L ' : ' M ') + x0 + ' ' + y + ' L ' + x1 + ' ' + y;
+      drawing = true;
     }
     return d;
   }
 
-  function drawLimitSeries(group, xScale, yScale, series, colour, dash, width) {
+  // Opacity of limits extended beyond the points they were calculated from
+  var DISPLAY_PERIOD_OPACITY = 0.4;
+
+  function drawLimitSeries(group, xScale, yScale, series, colour, dash, width, calcPeriod) {
     if (!series) { return; }
-    var path = svgEl('path', {
-      d: stepPath(xScale, yScale, series),
-      fill: 'none',
-      stroke: colour,
-      'stroke-width': width || 1
+    var extended = calcPeriod && calcPeriod.some(function (inCalc) { return !inCalc; });
+    var parts = extended
+      ? [
+        { include: function (i) { return calcPeriod[i]; }, opacity: 1 },
+        { include: function (i) { return !calcPeriod[i]; }, opacity: DISPLAY_PERIOD_OPACITY }
+      ]
+      : [{ include: null, opacity: 1 }];
+
+    parts.forEach(function (part) {
+      var d = stepPath(xScale, yScale, series, part.include);
+      if (!d) { return; }
+      var path = svgEl('path', {
+        d: d,
+        fill: 'none',
+        stroke: colour,
+        'stroke-width': width || 1
+      });
+      if (dash) { path.setAttribute('stroke-dasharray', dash); }
+      if (part.opacity !== 1) { path.setAttribute('stroke-opacity', part.opacity); }
+      group.appendChild(path);
     });
-    if (dash) { path.setAttribute('stroke-dasharray', dash); }
-    group.appendChild(path);
+  }
+
+  // -------------------------------------------------------------------------
+  // Zoom / pan / lasso
+  // -------------------------------------------------------------------------
+
+  var MIN_VIEW_SPAN = 4;
+  var ZOOM_RATE = 1.0015;   // per wheel pixel; one mouse notch (~100px) is ~16%
+  var clipCounter = 0;
+
+  /** Keep a zoom window (in point-index units) inside the data. */
+  function clampView(view, n) {
+    var full = Math.max(n - 1, 1);
+    if (!view || n < 3) { return { start: 0, end: full }; }
+    var span = Math.min(Math.max(view.end - view.start, Math.min(MIN_VIEW_SPAN, full)), full);
+    var start = Math.min(Math.max(view.start, 0), full - span);
+    return { start: start, end: start + span };
+  }
+
+  function pointInPolygon(x, y, polygon) {
+    var inside = false;
+    for (var i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      var xi = polygon[i][0], yi = polygon[i][1];
+      var xj = polygon[j][0], yj = polygon[j][1];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  function clamp(value, min, max) {
+    return Math.min(Math.max(value, min), max);
+  }
+
+  /**
+   * Mouse-wheel zoom, Shift+wheel / horizontal-wheel pan, double-click or
+   * "Reset zoom" to zoom out, and drag to lasso-select points.
+   */
+  function attachInteractions(svg, element, analysis, opts, frame) {
+    var n = frame.n;
+    var plotWidth = frame.plotWidth;
+    var plotHeight = frame.plotHeight;
+    var fullView = { start: 0, end: Math.max(n - 1, 1) };
+
+    svg.style.userSelect = 'none';
+
+    function plotPoint(event, matrix) {
+      var pt = svg.createSVGPoint();
+      pt.x = event.clientX;
+      pt.y = event.clientY;
+      var inverse = matrix || screenToSvg();
+      var local = inverse ? pt.matrixTransform(inverse) : pt;
+      var x = local.x - frame.margin.left;
+      var y = local.y - frame.margin.top;
+      return { x: x, y: y, inside: x >= 0 && x <= plotWidth && y >= 0 && y <= plotHeight };
+    }
+
+    function screenToSvg() {
+      var ctm = svg.getScreenCTM();
+      return ctm ? ctm.inverse() : null;
+    }
+
+    // Wheel events arrive faster than a redraw, so they accumulate on the
+    // pending view and are drawn once per animation frame.
+    function redraw(next) {
+      element.__nhsMdcPendingView = next;
+      if (element.__nhsMdcFrame) { return; }
+      element.__nhsMdcFrame = true;
+      var schedule = window.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); };
+      schedule(function () {
+        var pending = element.__nhsMdcPendingView;
+        element.__nhsMdcFrame = null;
+        element.__nhsMdcPendingView = null;
+        if (typeof opts.onViewChange === 'function') { opts.onViewChange(pending); }
+        var nextOpts = {};
+        Object.keys(opts).forEach(function (key) { nextOpts[key] = opts[key]; });
+        nextOpts.view = pending;
+        renderChart(element, analysis, nextOpts);
+      });
+    }
+
+    if (n >= 3) {
+      svg.addEventListener('wheel', function (event) {
+        var p = plotPoint(event);
+        if (!p.inside) { return; }
+        event.preventDefault();
+        hideTip();
+
+        var base = element.__nhsMdcPendingView || frame.view;
+        var span = base.end - base.start;
+        var unit = event.deltaMode === 1 ? 33 : (event.deltaMode === 2 ? plotWidth : 1);
+        var dx = event.deltaX * unit;
+        var dy = event.deltaY * unit;
+        var next;
+
+        if (event.shiftKey || Math.abs(dx) > Math.abs(dy)) {
+          var shift = (dx || dy) / plotWidth * span;
+          next = { start: base.start + shift, end: base.end + shift };
+        } else {
+          var ratio = p.x / plotWidth;
+          var anchor = base.start + ratio * span;
+          var newSpan = span * Math.pow(ZOOM_RATE, dy);
+          next = { start: anchor - ratio * newSpan, end: anchor + (1 - ratio) * newSpan };
+        }
+
+        next = clampView(next, n);
+        if (next.start !== base.start || next.end !== base.end) { redraw(next); }
+      }, { passive: false });
+
+      svg.addEventListener('dblclick', function (event) {
+        if (frame.zoomed && plotPoint(event).inside) { redraw(fullView); }
+      });
+
+      if (frame.zoomed) {
+        var button = svgEl('g', {
+          transform: 'translate(' + (plotWidth - 78) + ',4)',
+          class: 'nhs-mdc-reset-zoom'
+        });
+        button.style.cursor = 'pointer';
+        button.appendChild(svgEl('rect', {
+          width: 74, height: 20, rx: 3, fill: '#FFFFFF', stroke: COLOURS.GREY, 'stroke-width': 1
+        }));
+        text(button, 'Reset zoom', {
+          x: 37, y: 14, 'text-anchor': 'middle',
+          'font-family': 'Arial, Helvetica, sans-serif', 'font-size': 11, fill: '#425563'
+        });
+        button.addEventListener('pointerdown', function (event) { event.stopPropagation(); });
+        button.addEventListener('click', function () { redraw(fullView); });
+        frame.plot.appendChild(button);
+      }
+    }
+
+    if (typeof opts.onLassoSelect !== 'function') { return; }
+
+    var lasso = null;
+    var nextFrame = window.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); };
+
+    function discardLasso() {
+      if (lasso && lasso.path && lasso.path.parentNode) {
+        lasso.path.parentNode.removeChild(lasso.path);
+      }
+      lasso = null;
+    }
+
+    function drawLasso(current) {
+      current.queued = false;
+      if (lasso !== current) { return; }
+      current.path.setAttribute('d', current.d + ' Z');
+    }
+
+    svg.addEventListener('pointerdown', function (event) {
+      if (event.button !== 0) { return; }
+      hideTip();
+      // getScreenCTM forces a layout, so resolve it once per drag
+      var matrix = screenToSvg();
+      var p = plotPoint(event, matrix);
+      if (!p.inside) { return; }
+      lasso = {
+        id: event.pointerId, matrix: matrix, points: [[p.x, p.y]],
+        d: 'M ' + p.x + ' ' + p.y, path: null, queued: false
+      };
+    });
+
+    svg.addEventListener('pointermove', function (event) {
+      if (!lasso || event.pointerId !== lasso.id) { return; }
+      var p = plotPoint(event, lasso.matrix);
+      var x = clamp(p.x, 0, plotWidth);
+      var y = clamp(p.y, 0, plotHeight);
+      var last = lasso.points[lasso.points.length - 1];
+      var moved = Math.abs(x - last[0]) + Math.abs(y - last[1]);
+      if (!lasso.path) {
+        // A small wobble is still a click, not a lasso
+        if (moved < 6) { return; }
+        lasso.path = svgEl('path', {
+          fill: 'rgba(0,94,184,0.08)', stroke: COLOURS.BLUE,
+          'stroke-width': 1, 'stroke-dasharray': '4,3'
+        });
+        frame.plot.appendChild(lasso.path);
+        if (svg.setPointerCapture) { svg.setPointerCapture(event.pointerId); }
+      } else if (moved < 3) {
+        return;
+      }
+      lasso.points.push([x, y]);
+      lasso.d += ' L ' + x + ' ' + y;
+      if (!lasso.queued) {
+        lasso.queued = true;
+        nextFrame(drawLasso.bind(null, lasso));
+      }
+      event.preventDefault();
+    });
+
+    svg.addEventListener('pointerup', function (event) {
+      if (!lasso || event.pointerId !== lasso.id) { return; }
+      var done = lasso;
+      discardLasso();
+      if (!done.path) { return; }
+
+      frame.interaction.suppressClick = true;
+      setTimeout(function () { frame.interaction.suppressClick = false; }, 0);
+
+      var picked = [];
+      var isPicked = {};
+      for (var i = frame.lo; i <= frame.hi; i++) {
+        var py = frame.yScale(analysis.values[i]);
+        if (isFinite(py) && pointInPolygon(frame.xScale(i), py, done.points)) {
+          picked.push(i);
+          isPicked[i] = true;
+        }
+      }
+      if (!picked.length) { return; }
+
+      // Show the selection straight away; Qlik's recalculation repaints later
+      frame.pointNodes.forEach(function (node, index) {
+        if (node) { node.setAttribute('opacity', isPicked[index] ? 1 : 0.25); }
+      });
+      // Let the browser paint that feedback before Qlik's selection work starts
+      nextFrame(function () {
+        setTimeout(function () { opts.onLassoSelect(picked); }, 0);
+      });
+    });
+
+    svg.addEventListener('pointercancel', discardLasso);
   }
 
   function legendItem(parent, x, y, colour, label, shape) {
@@ -406,10 +713,11 @@
    * @param {Object} options Rendering options:
    *   labels, width, height, title, decimals, formatValue, showControlLimits,
    *   showWarningLimits, showZoneC, showCentreLine, showTargetLine,
-   *   showLegend, showIcons, onPointClick, valueLabel.
+   *   showLegend, showIcons, onPointClick, valueLabel, view ({start, end}
+   *   zoom window in point indices), onViewChange, onLassoSelect, interactive.
    *
    * Charts with no improvement direction (`analysis.isMdc === false`) are not
-   * Making Data Count charts, so the MDC icons are never drawn for them.
+   * Making Data Count charts, so only the variation icon is drawn for them.
    */
   function renderChart(element, analysis, options) {
     var opts = options || {};
@@ -420,8 +728,8 @@
     var width = Math.max(opts.width || element.clientWidth || 600, 240);
     var height = Math.max(opts.height || element.clientHeight || 360, 180);
     var isRun = analysis.chartType === 'run';
-    // Icons only carry meaning on a Making Data Count chart
-    var showIcons = opts.showIcons !== false && analysis.isMdc !== false;
+    var isMdc = analysis.isMdc !== false;
+    var showIcons = opts.showIcons !== false;
 
     // Reserve room for the rotated period labels so the legend and icons sit
     // clear of them however long the labels are.
@@ -432,11 +740,15 @@
     });
     labelBand = Math.min(Math.round(labelBand), LABEL_BAND_MAX);
 
-    var footerHeight = (opts.showLegend === false ? 0 : LEGEND_HEIGHT) +
+    // The generated stamp shares the legend row, so it is part of the SVG and
+    // therefore included when the chart is exported to PNG / PDF.
+    var chartStamp = stampFor(opts);
+    var hasLegendRow = opts.showLegend !== false || !!chartStamp;
+    var footerHeight = (hasLegendRow ? LEGEND_HEIGHT : 0) +
       (showIcons ? ICON_ROW_HEIGHT : 0);
 
     var margin = {
-      top: opts.title ? 46 : 24,
+      top: opts.title ? 38 : 14,
       right: 16,
       bottom: labelBand + footerHeight + 8,
       left: 62
@@ -462,33 +774,34 @@
       });
     }
 
-    var chartStamp = stampFor(opts);
-    if (chartStamp) {
-      tooltip(text(svg, chartStamp, {
-        x: width - 4, y: 11, 'text-anchor': 'end',
-        'font-family': 'Arial, Helvetica, sans-serif',
-        'font-size': 9, fill: '#768692'
-      }), opts.stampTooltip || BUILD_LABEL);
-    }
-
     var plot = svgEl('g', { transform: 'translate(' + margin.left + ',' + margin.top + ')' });
     svg.appendChild(plot);
 
     // ---- scales -----------------------------------------------------------
     var values = analysis.values;
-    var candidates = values.slice();
-    if (analysis.mean) { candidates = candidates.concat(analysis.mean); }
+    var n = values.length;
+    var view = clampView(opts.view, n);
+    var zoomed = view.start > 0 || view.end < Math.max(n - 1, 1);
+    var lo = Math.max(Math.floor(view.start), 0);
+    var hi = Math.min(Math.ceil(view.end), n - 1);
+    // The y axis fits the points currently in view
+    var visible = function (series) {
+      return Array.isArray(series) ? series.slice(lo, hi + 1) : (series || []);
+    };
+
+    var candidates = visible(values);
+    if (analysis.mean) { candidates = candidates.concat(visible(analysis.mean)); }
     if (!isRun && opts.showControlLimits !== false) {
-      candidates = candidates.concat(analysis.ucl || [], analysis.lcl || []);
+      candidates = candidates.concat(visible(analysis.ucl), visible(analysis.lcl));
     }
     if (opts.showWarningLimits) {
-      candidates = candidates.concat(analysis.uwl || [], analysis.lwl || []);
+      candidates = candidates.concat(visible(analysis.uwl), visible(analysis.lwl));
     }
     if (opts.showZoneC) {
-      candidates = candidates.concat(analysis.uzc || [], analysis.lzc || []);
+      candidates = candidates.concat(visible(analysis.uzc), visible(analysis.lzc));
     }
     if (opts.showTargetLine !== false && analysis.target !== null) {
-      candidates = candidates.concat(analysis.target);
+      candidates = candidates.concat(visible(analysis.target));
     }
     candidates = candidates.filter(function (v) { return typeof v === 'number' && isFinite(v); });
 
@@ -498,7 +811,7 @@
     yMin -= pad;
     yMax += pad;
 
-    var xScale = linearScale([0, Math.max(values.length - 1, 1)], [0, plotWidth]);
+    var xScale = linearScale([view.start, view.end], [0, plotWidth]);
     var yScale = linearScale([yMin, yMax], [plotHeight, 0]);
 
     // ---- gridlines & axes -------------------------------------------------
@@ -524,8 +837,10 @@
 
     // ---- x labels ---------------------------------------------------------
     var maxLabels = Math.max(Math.floor(plotWidth / 70), 2);
-    var labelStep = Math.max(Math.ceil(values.length / maxLabels), 1);
-    for (var li = 0; li < values.length; li += labelStep) {
+    var labelStep = Math.max(Math.ceil((hi - lo + 1) / maxLabels), 1);
+    // Anchored to multiples of the step so labels don't jump while panning
+    for (var li = Math.ceil(lo / labelStep) * labelStep; li <= hi; li += labelStep) {
+      if (xScale(li) < -0.5 || xScale(li) > plotWidth + 0.5) { continue; }
       var label = labels[li] === undefined || labels[li] === null ? String(li + 1) : String(labels[li]);
       var tick = text(plot, label, {
         x: xScale(li), y: plotHeight + 16,
@@ -536,28 +851,43 @@
       tooltip(tick, label);
     }
 
+    // ---- data layer, clipped to the plot so zoomed-out-of-view data is hidden
+    var clipId = 'nhs-mdc-clip-' + (++clipCounter);
+    var defs = svgEl('defs');
+    var clip = svgEl('clipPath', { id: clipId });
+    // Unzoomed, leave room for the edge points' radius
+    var edge = zoomed ? 0 : 6;
+    clip.appendChild(svgEl('rect', {
+      x: -edge, y: -6, width: plotWidth + 2 * edge, height: plotHeight + 12
+    }));
+    defs.appendChild(clip);
+    svg.insertBefore(defs, svg.firstChild);
+    var layer = svgEl('g', { 'clip-path': 'url(#' + clipId + ')' });
+    plot.appendChild(layer);
+
     // ---- limits -----------------------------------------------------------
+    var calcPeriod = analysis.calcPeriod;
     if (!isRun && opts.showControlLimits !== false) {
-      drawLimitSeries(plot, xScale, yScale, analysis.ucl, COLOURS.DARK_BLUE, '6,4');
-      drawLimitSeries(plot, xScale, yScale, analysis.lcl, COLOURS.DARK_BLUE, '6,4');
+      drawLimitSeries(layer, xScale, yScale, analysis.ucl, COLOURS.DARK_BLUE, '6,4', 1, calcPeriod);
+      drawLimitSeries(layer, xScale, yScale, analysis.lcl, COLOURS.DARK_BLUE, '6,4', 1, calcPeriod);
     }
     if (!isRun && opts.showWarningLimits) {
-      drawLimitSeries(plot, xScale, yScale, analysis.uwl, COLOURS.DARK_BLUE, '2,3');
-      drawLimitSeries(plot, xScale, yScale, analysis.lwl, COLOURS.DARK_BLUE, '2,3');
+      drawLimitSeries(layer, xScale, yScale, analysis.uwl, COLOURS.DARK_BLUE, '2,3', 1, calcPeriod);
+      drawLimitSeries(layer, xScale, yScale, analysis.lwl, COLOURS.DARK_BLUE, '2,3', 1, calcPeriod);
     }
     if (!isRun && opts.showZoneC) {
-      drawLimitSeries(plot, xScale, yScale, analysis.uzc, COLOURS.LIGHT_BLUE, '1,3');
-      drawLimitSeries(plot, xScale, yScale, analysis.lzc, COLOURS.LIGHT_BLUE, '1,3');
+      drawLimitSeries(layer, xScale, yScale, analysis.uzc, COLOURS.LIGHT_BLUE, '1,3', 1, calcPeriod);
+      drawLimitSeries(layer, xScale, yScale, analysis.lzc, COLOURS.LIGHT_BLUE, '1,3', 1, calcPeriod);
     }
     if (opts.showCentreLine !== false) {
-      drawLimitSeries(plot, xScale, yScale, analysis.mean, COLOURS.BLUE, null, 2);
+      drawLimitSeries(layer, xScale, yScale, analysis.mean, COLOURS.BLUE, null, 2, calcPeriod);
     }
     if (opts.showTargetLine !== false && analysis.target !== null) {
       if (Array.isArray(analysis.target)) {
-        drawLimitSeries(plot, xScale, yScale, analysis.target, COLOURS.WARM_YELLOW, '8,4', 1.6);
+        drawLimitSeries(layer, xScale, yScale, analysis.target, COLOURS.WARM_YELLOW, '8,4', 1.6);
       } else {
         var ty = yScale(analysis.target);
-        plot.appendChild(svgEl('line', {
+        layer.appendChild(svgEl('line', {
           x1: 0, y1: ty, x2: plotWidth, y2: ty,
           stroke: COLOURS.WARM_YELLOW, 'stroke-width': 1.6, 'stroke-dasharray': '8,4'
         }));
@@ -570,13 +900,16 @@
       for (var i = 0; i < values.length; i++) {
         d += (i === 0 ? 'M ' : ' L ') + xScale(i) + ' ' + yScale(values[i]);
       }
-      plot.appendChild(svgEl('path', {
+      layer.appendChild(svgEl('path', {
         d: d, fill: 'none', stroke: '#A8B0B5', 'stroke-width': 1.2
       }));
     }
 
+    var interaction = { suppressClick: false };
+    var pointNodes = [];
     var ruleNames = { rule1: 'R1 astronomical', rule2: 'R2 shift', rule3: 'R3 trend', rule4: 'R4 two-in-three' };
     values.forEach(function (value, index) {
+      if (index < lo || index > hi) { return; }
       var triggered = [];
       Object.keys(ruleNames).forEach(function (rule) {
         if (analysis.signals[rule] && analysis.signals[rule][index]) {
@@ -596,7 +929,7 @@
       var labelText = labels[index] === undefined || labels[index] === null
         ? 'Point ' + (index + 1)
         : String(labels[index]);
-      tooltip(point, labelText + ': ' + fmt(value) +
+      tooltip(point, labelText + ': ' + fmt(value) + (opts.valueLabel ? ' (' + opts.valueLabel + ')' : '') +
         '\nCentre line: ' + fmt(analysis.mean[index]) +
         (analysis.ucl ? '\nUCL: ' + fmt(analysis.ucl[index]) : '') +
         (analysis.lcl ? '\nLCL: ' + fmt(analysis.lcl[index]) : '') +
@@ -607,7 +940,9 @@
         point.setAttribute('tabindex', '0');
         point.setAttribute('role', 'button');
         point.setAttribute('aria-label', labelText + ': ' + fmt(value));
-        point.addEventListener('click', function () { opts.onPointClick(index); });
+        point.addEventListener('click', function () {
+          if (!interaction.suppressClick) { opts.onPointClick(index); }
+        });
         point.addEventListener('keydown', function (e) {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
@@ -616,7 +951,8 @@
         });
       }
 
-      plot.appendChild(point);
+      pointNodes[index] = point;
+      layer.appendChild(point);
     });
 
     // ---- rebase phase separators -----------------------------------------
@@ -624,7 +960,7 @@
       for (var r = 1; r < analysis.rebasePhase.length; r++) {
         if (analysis.rebasePhase[r] !== analysis.rebasePhase[r - 1]) {
           var x = (xScale(r - 1) + xScale(r)) / 2;
-          plot.appendChild(svgEl('line', {
+          layer.appendChild(svgEl('line', {
             x1: x, y1: 0, x2: x, y2: plotHeight,
             stroke: COLOURS.GREY, 'stroke-width': 1, 'stroke-dasharray': '3,3'
           }));
@@ -632,7 +968,7 @@
       }
     }
 
-    // ---- footer: legend + icons ------------------------------------------
+    // ---- footer: icons, then legend + stamp ------------------------------
     // Anchored below the rotated period labels so neither the legend nor the
     // icons overlap them, however long the labels are.
     var footer = svgEl('g', {
@@ -640,11 +976,25 @@
         (margin.top + plotHeight + labelBand + 4) + ')'
     });
     svg.appendChild(footer);
+    var legendY = showIcons ? ICON_ROW_HEIGHT : 0;
+
+    // Bottom right of the chart; the legend is fitted into the space left of it
+    var stampWidth = 0;
+    if (chartStamp) {
+      var stampNode = text(footer, chartStamp, {
+        x: plotWidth + margin.right - 4, y: legendY + 10, 'text-anchor': 'end',
+        'font-family': 'Arial, Helvetica, sans-serif',
+        'font-size': 9, fill: '#768692'
+      });
+      tooltip(stampNode, opts.stampTooltip || BUILD_LABEL);
+      stampWidth = chartStamp.length * 5 + 12;
+    }
+    var legendSpace = Math.max(plotWidth + margin.right - stampWidth, plotWidth * 0.5);
 
     if (opts.showLegend !== false) {
       var legendItems = analysis.isMdc === false
         ? [
-          { colour: engine.POINT_COLOURS.COMMON_CAUSE, label: 'Common cause' },
+          { colour: engine.POINT_COLOURS.COMMON_CAUSE_PLAIN, label: 'Common cause' },
           { colour: engine.POINT_COLOURS.SPECIAL_CAUSE, label: 'Special cause' }
         ]
         : [
@@ -672,16 +1022,14 @@
         item.x = cursor;
         cursor += 26 + item.label.length * 6 + 16;
       });
-      var legendScale = cursor > plotWidth && cursor > 0 ? plotWidth / cursor : 1;
+      var legendScale = cursor > legendSpace && cursor > 0 ? legendSpace / cursor : 1;
       legendItems.forEach(function (item) {
-        legendItem(footer, Math.floor(item.x * legendScale), 6, item.colour, item.label, item.type);
+        legendItem(footer, Math.floor(item.x * legendScale), legendY + 6, item.colour, item.label, item.type);
       });
     }
 
     if (showIcons) {
-      var iconRow = svgEl('g', {
-        transform: 'translate(0,' + (opts.showLegend === false ? 0 : LEGEND_HEIGHT) + ')'
-      });
+      var iconRow = svgEl('g', { transform: 'translate(0,0)' });
       footer.appendChild(iconRow);
 
       var iconX = 0;
@@ -692,18 +1040,24 @@
         iconX += ICON_SIZE + ICON_GAP;
       };
 
-      placeIcon(
-        improvementDirectionIcon(analysis.improvementDirection, ICON_SIZE),
-        directionLabel(analysis.improvementDirection)
-      );
+      if (isMdc) {
+        placeIcon(
+          improvementDirectionIcon(analysis.improvementDirection, ICON_SIZE),
+          directionLabel(analysis.improvementDirection)
+        );
+      }
       placeIcon(variationIcon(analysis.variation, ICON_SIZE), analysis.variationLabel);
-      placeIcon(assuranceIcon(analysis.assurance, ICON_SIZE), analysis.assuranceLabel);
-      placeIcon(
-        complianceIcon(!!(analysis.mdcCompliance && analysis.mdcCompliance.compliant), ICON_SIZE),
-        complianceLabel(analysis.mdcCompliance)
-      );
+      if (isMdc) {
+        placeIcon(assuranceIcon(analysis.assurance, ICON_SIZE), analysis.assuranceLabel);
+        placeIcon(
+          complianceIcon(!!(analysis.mdcCompliance && analysis.mdcCompliance.compliant), ICON_SIZE),
+          complianceLabel(analysis.mdcCompliance)
+        );
+      }
 
-      text(iconRow, analysis.variationLabel + ' \u00b7 ' + analysis.assuranceLabel, {
+      text(iconRow, isMdc
+        ? analysis.variationLabel + ' \u00b7 ' + analysis.assuranceLabel
+        : analysis.variationLabel, {
         x: iconX + 4, y: 20, 'font-family': 'Arial, Helvetica, sans-serif',
         'font-size': 11, fill: '#425563'
       });
@@ -723,10 +1077,19 @@
     if (analysis.assumedDenominator) {
       text(svg, 'Warning: no denominator measure \u2014 limits assume ' +
         analysis.assumedDenominator + ' per period. Add the denominator as a second ' +
-        'measure, or use an XmR chart.', {
+        'measure, or use an I chart.', {
         x: margin.left, y: warningY,
         'font-family': 'Arial, Helvetica, sans-serif', 'font-size': 11,
         'font-weight': 'bold', fill: COLOURS.ORANGE
+      });
+    }
+
+    if (opts.interactive !== false) {
+      attachInteractions(svg, element, analysis, opts, {
+        n: n, view: view, zoomed: zoomed, lo: lo, hi: hi,
+        margin: margin, plotWidth: plotWidth, plotHeight: plotHeight,
+        xScale: xScale, yScale: yScale, plot: plot, interaction: interaction,
+        pointNodes: pointNodes
       });
     }
 
@@ -740,7 +1103,7 @@
   function iconCell(row, type, label, isVariation) {
     var cell = document.createElement('td');
     cell.className = 'nhs-mdc-cell nhs-mdc-cell--icon';
-    cell.title = label;
+    tooltip(cell, label);
     var svg = svgEl('svg', { width: 30, height: 30, viewBox: '0 0 30 30' });
     svg.appendChild(isVariation ? variationIcon(type, 30) : assuranceIcon(type, 30));
     cell.appendChild(svg);
@@ -849,10 +1212,16 @@
     var wrapper = document.createElement('div');
     wrapper.style.width = '100%';
     wrapper.style.height = '100%';
-    wrapper.style.overflow = 'auto';
+    wrapper.style.display = 'flex';
+    wrapper.style.flexDirection = 'column';
+    var scroller = document.createElement('div');
+    scroller.style.flex = '1 1 auto';
+    scroller.style.minHeight = '0';
+    scroller.style.overflow = 'auto';
+    scroller.appendChild(table);
+    wrapper.appendChild(scroller);
     var stamp = buildStampElement(opts);
     if (stamp) { wrapper.appendChild(stamp); }
-    wrapper.appendChild(table);
     element.appendChild(wrapper);
     return table;
   }
@@ -877,12 +1246,8 @@
     wrapper.style.padding = '10px';
     wrapper.style.height = '100%';
     wrapper.style.boxSizing = 'border-box';
-
-    var kpiStamp = buildStampElement(opts);
-    if (kpiStamp) {
-      kpiStamp.style.padding = '0';
-      wrapper.appendChild(kpiStamp);
-    }
+    wrapper.style.display = 'flex';
+    wrapper.style.flexDirection = 'column';
 
     if (opts.title) {
       var titleEl = document.createElement('div');
@@ -916,8 +1281,10 @@
     iconRow.style.gap = '14px';
 
     // Without an improvement direction the tile is not a Making Data Count
-    // chart, so the MDC icons do not apply.
-    var kpiIcons = analysis.isMdc === false ? [] : [
+    // chart, so only the variation icon applies.
+    var kpiIcons = analysis.isMdc === false
+      ? [{ type: analysis.variation, label: analysis.variationLabel, kind: 'variation' }]
+      : [
       {
         type: analysis.improvementDirection,
         label: directionLabel(analysis.improvementDirection),
@@ -937,7 +1304,7 @@
       cell.style.display = 'flex';
       cell.style.alignItems = 'center';
       cell.style.gap = '6px';
-      cell.title = item.label;
+      tooltip(cell, item.label);
 
       var svg = svgEl('svg', { width: 34, height: 34, viewBox: '0 0 34 34' });
       if (item.kind === 'variation') {
@@ -962,7 +1329,7 @@
       iconRow.appendChild(cell);
     });
 
-    if (!kpiIcons.length) {
+    if (analysis.isMdc === false) {
       var note = document.createElement('div');
       note.textContent =
         'No improvement direction set \u2014 plain SPC, not a Making Data Count chart.';
@@ -972,6 +1339,12 @@
     }
 
     wrapper.appendChild(iconRow);
+    var kpiStamp = buildStampElement(opts);
+    if (kpiStamp) {
+      kpiStamp.style.padding = '0';
+      kpiStamp.style.marginTop = 'auto';
+      wrapper.appendChild(kpiStamp);
+    }
     element.appendChild(wrapper);
     return wrapper;
   }

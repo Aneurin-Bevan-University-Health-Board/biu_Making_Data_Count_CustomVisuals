@@ -168,20 +168,71 @@
     return flags;
   }
 
-  //  AUTO-REPHASE (improvement shift detection) 
-  // Finds the first run of consecutive points in the improvement direction
-  // relative to the mean. Returns the index of the first point, or null.
-  function findImprovementShiftStart(vals, meanArr, direction, runLength) {
-    var n = vals.length;
-    for (var start = 0; start <= n - runLength; start++) {
-      var allInDir = true;
-      for (var j = start; j < start + runLength; j++) {
-        var inDir = direction === 'high' ? vals[j] > meanArr[j] : vals[j] < meanArr[j];
-        if (!inDir) { allInDir = false; break; }
-      }
-      if (allInDir) return start;
+  //  AUTO-REPHASE: Stable Shift Algorithm (Woodcock, O'Connor & Bell,
+  //  BMJ Qual Saf 2025; R package autospc), mirroring abspc/spc.py.
+  var SHIFT_RULE_THRESHOLD = 8;
+
+  function runSides(vals, centre) {
+    return vals.map(function (v) {
+      if (!isFinite(v) || v === centre) return 0;
+      return v > centre ? 1 : -1;
+    });
+  }
+
+  function forwardRunLengths(sides) {
+    var out = new Array(sides.length);
+    for (var i = sides.length - 1; i >= 0; i--) {
+      out[i] = sides[i] === 0 ? 0
+        : (i + 1 < sides.length && sides[i + 1] === sides[i] ? out[i + 1] + 1 : 1);
     }
-    return null;
+    return out;
+  }
+
+  // Returns the calculation periods [[start, stop], ...]
+  function stableShiftPeriods(vals, periodMin) {
+    var n = vals.length;
+    if (n < periodMin) return [[0, n]];
+    var centreOf = function (start, stop) { return calcXmrLimits(vals.slice(start, stop)).mean; };
+
+    var periods = [[0, periodMin]];
+    var centre = centreOf(0, periodMin);
+    var counter = periodMin;
+    while (n - counter >= periodMin) {
+      var sides = runSides(vals, centre);
+      var runs = forwardRunLengths(sides);
+      var start = -1;
+      for (var i = counter; i < n; i++) {
+        if (runs[i] >= SHIFT_RULE_THRESHOLD) { start = i; break; }
+      }
+      if (start === -1 || n - start < periodMin) break;
+
+      var direction = sides[start];
+      var stop = start + periodMin;
+      var candidate = centreOf(start, stop);
+      var candSides = runSides(vals, candidate);
+      var candRuns = forwardRunLengths(candSides);
+
+      // A reversion starting in the candidate period rejects it, even if it
+      // only reaches the threshold afterwards
+      var opposing = false;
+      for (var j = start; j < stop; j++) {
+        if (candSides[j] === -direction && candRuns[j] >= SHIFT_RULE_THRESHOLD) { opposing = true; break; }
+      }
+      if (opposing) { counter = start + 1; continue; }
+
+      // An unfinished reversion at the end of the data: wait for more data
+      var last = stop - 1;
+      if (candSides[last] === -direction) {
+        var runStart = last;
+        while (runStart > start && candSides[runStart - 1] === candSides[last]) runStart--;
+        if (runStart + candRuns[runStart] >= n) break;
+      }
+
+      periods.push([start, stop]);
+      centre = candidate;
+      counter = stop;
+    }
+    return periods;
   }
 
   // Calculate XmR limits for an array of values
@@ -200,10 +251,9 @@
   }
 
   //  ANALYZE A SINGLE MEASURE (XmR with auto-rephase) 
-  function analyzeMeasure(vals, direction, target, autoRephase) {
+  function analyzeMeasure(vals, direction, target, autoRephase, periodMin) {
     if (vals.length < 2) return null;
 
-    var MIN_PHASE = 7;
     var n = vals.length;
     var centreArr = new Array(n);
     var uclArr    = new Array(n);
@@ -211,33 +261,19 @@
     var uwlArr    = new Array(n);
     var lwlArr    = new Array(n);
 
-    // Iterative rephasing: recalculate limits each time a sustained
-    // improvement shift is detected, matching the Python rebase algorithm.
-    var phaseStart = 0;
-    while (true) {
-      var phaseVals = vals.slice(phaseStart);
-      var lim = calcXmrLimits(phaseVals);
-
-      // Write limits from phaseStart to end of data
-      for (var i = phaseStart; i < n; i++) {
+    // Each period's limits come from its own calculation points and are
+    // extended until the next period starts
+    var periods = autoRephase === false ? [[0, n]] : stableShiftPeriods(vals, periodMin);
+    for (var p = 0; p < periods.length; p++) {
+      var lim = calcXmrLimits(vals.slice(periods[p][0], periods[p][1]));
+      var end = p + 1 < periods.length ? periods[p + 1][0] : n;
+      for (var i = periods[p][0]; i < end; i++) {
         centreArr[i] = lim.mean;
         uclArr[i]    = lim.ucl;
         lclArr[i]    = lim.lcl;
         uwlArr[i]    = lim.uwl;
         lwlArr[i]    = lim.lwl;
       }
-
-      // Look for improvement shift within this phase
-      var phaseMean = [];
-      for (var i = 0; i < phaseVals.length; i++) phaseMean.push(lim.mean);
-      if (autoRephase === false) break;
-      var relIdx = findImprovementShiftStart(phaseVals, phaseMean, direction, MIN_PHASE);
-      if (relIdx === null) break;
-
-      var absRebase = phaseStart + relIdx;
-      if (n - absRebase < MIN_PHASE) break;
-
-      phaseStart = absRebase;
     }
 
     // Detect special causes using the (rephased) limit arrays
@@ -269,12 +305,16 @@
           section: 'Chart', order: 1
         },
         auto_rephase: {
-          type: 'boolean', label: 'Auto Rephase', default: true,
+          type: 'boolean', label: 'Auto Rephase (Stable Shift Algorithm)', default: true,
           section: 'Chart', order: 2
+        },
+        period_min: {
+          type: 'number', label: 'Points per set of limits (21 daily, 24 monthly)', default: 21,
+          section: 'Chart', order: 3
         },
         show_icons: {
           type: 'boolean', label: 'Show MDC Icons', default: true,
-          section: 'Chart', order: 3
+          section: 'Chart', order: 4
         }
       };
       for (var i = 1; i <= 20; i++) {
@@ -307,6 +347,7 @@
 
       var dimField = dims.length ? dims[0].name : null;
       var autoRephase = config.auto_rephase !== false;
+      var periodMin = Math.max(Math.round(Number(config.period_min)) || 21, 2);
       var showIcons = config.show_icons !== false;
 
       // â”€â”€ Analyze each measure â”€â”€
@@ -326,7 +367,7 @@
             lastRendered = cell.rendered || String(v);
           }
         }
-        var result = analyzeMeasure(vals, direction, target, autoRephase);
+        var result = analyzeMeasure(vals, direction, target, autoRephase, periodMin);
         if (!result) continue;
 
         rows.push({

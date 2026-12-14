@@ -21,15 +21,17 @@ NHS MDC Special-Cause rules implemented (SPC charts)
    process control limits (UCL / LCL).
 2. **Rule 2 – Shift**: **eight** or more consecutive points all above *or*
    all below the centre line (mean).
-3. **Rule 3 – Trend**: **six** or more consecutive points all going up *or*
+3. **Rule 3 – Trend**: **eight** or more consecutive points all going up *or*
    all going down.
 4. **Rule 4 – Two-in-three**: two out of three consecutive points in the
    warning zone (between 2-sigma and 3-sigma limits) on the same side.
 
+The shift and trend rules share one run length (``shift_points``, default 8).
+
 Run-chart signals (run chart only)
 -----------------------------------
 * **Shift**: eight or more consecutive points on the same side of the median.
-* **Trend**: six or more consecutive points all increasing *or* all
+* **Trend**: eight or more consecutive points all increasing *or* all
   decreasing.
 
 NHS Colour scheme
@@ -68,6 +70,9 @@ COLOUR_CONCERN = NHS_ORANGE
 
 # Minimum number of data points recommended for reliable SPC analysis
 SPC_MIN_DATA_POINTS = 15
+
+# Run length for both the shift rule and the trend rule
+DEFAULT_SHIFT_POINTS = 8
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -184,15 +189,17 @@ def detect_special_causes(
     lcl_col: str = "lcl",
     uwl_col: str = "uwl",
     lwl_col: str = "lwl",
+    shift_points: int = DEFAULT_SHIFT_POINTS,
 ) -> pd.DataFrame:
     """Detect special-cause variation using NHS MDC rules.
 
     Four rules are applied (aligned with NHSRplotthedots / NHS MDC):
 
     * **Rule 1** – astronomical point: value outside 3-sigma control limits.
-    * **Rule 2** – shift: ≥ 8 consecutive points on the same side of the mean.
-    * **Rule 3** – trend: ≥ 6 consecutive points all increasing *or* all
-      decreasing.
+    * **Rule 2** – shift: ≥ *shift_points* consecutive points on the same
+      side of the mean.
+    * **Rule 3** – trend: ≥ *shift_points* consecutive points all increasing
+      *or* all decreasing.
     * **Rule 4** – two-in-three: two out of three consecutive points in the
       warning zone (between 2-sigma and 3-sigma), on the same side of the mean.
       Only applied when *uwl_col* / *lwl_col* are present in *result*.
@@ -216,6 +223,8 @@ def detect_special_causes(
     lwl_col : str, optional
         Name of the lower warning-limit column (default ``"lwl"``).  Rule 4
         is skipped when this column is absent.
+    shift_points : int, optional
+        Run length for both the shift and the trend rule (default 8).
 
     Returns
     -------
@@ -236,8 +245,8 @@ def detect_special_causes(
     lcl = df[lcl_col].to_numpy(dtype=float)
 
     rule1 = _rule1_astronomical(values, ucl, lcl)
-    rule2 = _rule2_shift(values, mean, run_length=8)
-    rule3 = _rule3_trend(values, run_length=6)
+    rule2 = _rule2_shift(values, mean, run_length=shift_points)
+    rule3 = _rule3_trend(values, run_length=shift_points)
 
     df["rule1"] = rule1
     df["rule2"] = rule2
@@ -359,13 +368,16 @@ def detect_run_chart_signals(
     result: pd.DataFrame,
     value_col: str = "value",
     median_col: str = "mean",
+    shift_points: int = DEFAULT_SHIFT_POINTS,
 ) -> pd.DataFrame:
     """Detect signals in a run chart using NHS MDC run-chart rules.
 
     Two rules are applied against the **median** centre line:
 
-    * **Run shift**: ≥ 8 consecutive points on the same side of the median.
-    * **Run trend**: ≥ 6 consecutive points all increasing *or* all decreasing.
+    * **Run shift**: ≥ *shift_points* consecutive points on the same side of
+      the median.
+    * **Run trend**: ≥ *shift_points* consecutive points all increasing *or*
+      all decreasing.
 
     Parameters
     ----------
@@ -376,22 +388,24 @@ def detect_run_chart_signals(
         Name of the values column (default ``"value"``).
     median_col : str, optional
         Name of the median / centre-line column (default ``"mean"``).
+    shift_points : int, optional
+        Run length for both the shift and the trend rule (default 8).
 
     Returns
     -------
     pd.DataFrame
         A copy of *result* with additional boolean columns:
 
-        * ``run_shift``  – point is part of an 8+ run on one side of the median
-        * ``run_trend``  – point is part of a 6+ consecutive up/down trend
+        * ``run_shift``  – point is part of a *shift_points*+ run on one side of the median
+        * ``run_trend``  – point is part of a *shift_points*+ consecutive up/down trend
         * ``run_signal`` – True if **either** rule is triggered
     """
     df = result.copy()
     values = df[value_col].to_numpy(dtype=float)
     median = df[median_col].to_numpy(dtype=float)
 
-    run_shift = _rule2_shift(values, median, run_length=8)
-    run_trend = _rule3_trend(values, run_length=6)
+    run_shift = _rule2_shift(values, median, run_length=shift_points)
+    run_trend = _rule3_trend(values, run_length=shift_points)
 
     df["run_shift"] = run_shift
     df["run_trend"] = run_trend
@@ -410,16 +424,44 @@ def rebase_control_limits(
     min_phase_length: int = 8,
     rebase_on: str = "improvement",
     baseline: int = 15,
+    method: str = "stable_shift",
+    period_min: int = 21,
+    baseline_length: int | None = None,
+    shift_rule_threshold: int = 8,
 ) -> pd.DataFrame:
-    """Calculate control limits with automatic phase rebasing on a sustained shift.
+    """Calculate control limits, re-establishing them when the process shifts.
 
-    When a sustained shift (≥ *min_phase_length* consecutive points on one
-    side of the current mean) is detected, control limits are recalculated
-    from the start of that shift forward.  The process repeats iteratively so
-    that multiple successive phases are all captured.  The *rebase_on*
-    parameter controls which direction of shift triggers a rebase and
-    *baseline* sets how many points must accumulate within a phase before a
-    rebase is permitted.
+    Two methods are available:
+
+    ``"stable_shift"`` (default) – the Stable Shift Algorithm of Woodcock,
+    O'Connor & Bell (BMJ Qual Saf 2025, doi:10.1136/bmjqs-2025-019263), as
+    implemented in the R package *autospc*:
+
+    1. The first limits are calculated from the first *baseline_length*
+       points (default *period_min*) and extended over later data.
+    2. A run of *shift_rule_threshold* or more points on one side of the
+       prevailing centre line, starting after the current calculation period,
+       triggers *candidate* limits calculated from the first *period_min*
+       points of that run.
+    3. The candidate is **rejected** if a run of *shift_rule_threshold* or
+       more in the opposite direction (against the candidate centre line)
+       starts within the candidate period — even if it only reaches the
+       threshold afterwards.  The search moves on to the next shift.
+    4. The algorithm **stops and waits for more data** if the candidate
+       period ends in an unfinished opposite-side run that could still become
+       such a reversion.
+    5. Otherwise the candidate is accepted: its limits are fixed to its own
+       *period_min* points and extended forwards, so adding data never
+       changes earlier limits ("no regrets").
+
+    A shift in either direction can re-establish limits, so *rebase_on*,
+    *baseline* and *min_phase_length* are ignored.  Series shorter than
+    *period_min* get a single set of limits from all their points.
+
+    ``"legacy"`` – the earlier abspc behaviour: limits are recalculated from
+    the start of each *min_phase_length*-point shift (in the *rebase_on*
+    direction, at least *baseline* points into the first phase and
+    *min_phase_length* points into later ones) to the end of the data.
 
     Parameters
     ----------
@@ -441,37 +483,44 @@ def rebase_control_limits(
         For ``"p"`` charts: column with event counts when *value_col* is the
         denominator.
     min_phase_length : int, optional
-        Minimum consecutive points on one side of the mean required to trigger
-        a rebase (default ``8``, aligned with Rule 2 / the NHS MDC shift rule).
+        Legacy only.  Consecutive points on one side of the mean required to
+        trigger a rebase (default ``8``).
     rebase_on : str, optional
-        Which direction of sustained shift triggers a rebase (default
-        ``"improvement"``):
-
-        * ``"improvement"`` – only shifts in *improvement_direction*.
-        * ``"worsening"``   – only shifts away from *improvement_direction*.
-        * ``"any"``         – a sustained run on *either* side of the mean
-          (the earliest qualifying shift is used).
+        Legacy only.  ``"improvement"`` (default), ``"worsening"`` or
+        ``"any"`` — which direction of shift triggers a rebase.
     baseline : int, optional
-        Minimum number of points that must accumulate within a phase before an
-        auto-rebase is permitted (default ``15``).  Implemented as a search
-        offset: a shift starting before *baseline* points into a phase is
-        absorbed into the baseline rather than triggering a new phase.
+        Legacy only.  Points that must accumulate within a phase before a
+        rebase is permitted (default ``15``).
+    method : str, optional
+        ``"stable_shift"`` (default) or ``"legacy"``.
+    period_min : int, optional
+        Stable shift only.  Minimum points used to calculate a set of limits
+        (default ``21``; ``24`` is recommended for monthly data).
+    baseline_length : int or None, optional
+        Stable shift only.  Points in the first calculation period (default
+        *period_min*).
+    shift_rule_threshold : int, optional
+        Stable shift only.  Run length that counts as a shift (default ``8``).
 
     Returns
     -------
     pd.DataFrame
         A copy of *data* with the usual ``mean``, ``ucl``, ``lcl``,
-        ``uwl``, ``lwl`` columns (recalculated per phase) plus:
+        ``uwl``, ``lwl`` columns (per phase) plus:
 
-        * ``rebase_phase`` – integer phase index (0 = baseline, 1 = first
-          improvement phase, 2 = second, etc.)
+        * ``rebase_phase`` – integer phase index (0 = first set of limits).
+        * ``in_calculation_period`` – True where the point was used to
+          calculate its phase's limits, False where the limits are extended
+          over it.
+
+        For ``"stable_shift"`` the decisions taken are listed in
+        ``result.attrs["rebase_log"]``.
 
     Raises
     ------
     ValueError
-        If *chart_type* is ``"run"``, *improvement_direction* is invalid,
-        *rebase_on* is not one of ``{"improvement", "worsening", "any"}``, or
-        *baseline* is not a non-negative integer.
+        If *chart_type* is ``"run"``, *improvement_direction*, *rebase_on*
+        or *method* is invalid, or a count argument is out of range.
     """
     chart_type_key = chart_type.strip().lower() if chart_type else chart_type
     # An I (Individuals) chart is mathematically identical to an XmR chart.
@@ -497,15 +546,230 @@ def rebase_control_limits(
         raise ValueError(
             f"baseline must be a non-negative integer, got '{baseline}'"
         )
+    if method not in REBASE_METHODS:
+        raise ValueError(
+            f"method must be one of {REBASE_METHODS}, got '{method}'"
+        )
+    _check_count("period_min", period_min, 2)
+    _check_count("shift_rule_threshold", shift_rule_threshold, 2)
+    if baseline_length is not None:
+        _check_count("baseline_length", baseline_length, 2)
 
-    # Baseline limits over the full dataset
-    result = calculate_control_limits(
-        data,
+    limit_kwargs = dict(
         chart_type=chart_type,
         value_col=value_col,
         subgroup_col=subgroup_col,
         numerator_col=numerator_col,
     )
+
+    if method == "legacy":
+        return _rebase_legacy(
+            data, limit_kwargs, improvement_direction,
+            min_phase_length, rebase_on, baseline,
+        )
+    return _rebase_stable_shift(
+        data, limit_kwargs, chart_type_key,
+        period_min, baseline_length or period_min, shift_rule_threshold,
+    )
+
+
+REBASE_METHODS = ("stable_shift", "legacy")
+
+
+def _check_count(name: str, value, minimum: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
+        raise ValueError(f"{name} must be an integer >= {minimum}, got '{value}'")
+
+
+def _rebase_stable_shift(
+    data: pd.DataFrame,
+    limit_kwargs: dict,
+    chart_type: str,
+    period_min: int,
+    baseline_length: int,
+    shift_rule_threshold: int,
+) -> pd.DataFrame:
+    """Stable Shift Algorithm — see :func:`rebase_control_limits`."""
+    value_col = limit_kwargs["value_col"]
+    numerator_col = limit_kwargs["numerator_col"]
+
+    # Full-series pass converts counts to proportions / rates exactly once,
+    # so every period works on the plotted scale.
+    result = calculate_control_limits(data, **limit_kwargs)
+    values = result[value_col].to_numpy(dtype=float)
+
+    is_denominator_chart = chart_type in {"p", "u"}
+    # Re-detecting counts on a short slice could misread them, so slices of
+    # the already-converted series are used (except numerator_col p charts,
+    # whose raw columns are unambiguous).
+    source = data if (numerator_col is not None or not is_denominator_chart) else result
+
+    cache: dict[tuple[int, int], pd.DataFrame] = {}
+
+    def limits_for(start: int, stop: int) -> pd.DataFrame:
+        key = (start, stop)
+        if key not in cache:
+            cache[key] = calculate_control_limits(
+                source.iloc[start:stop].reset_index(drop=True), **limit_kwargs
+            )
+        return cache[key]
+
+    periods, log = _stable_shift_periods(
+        values,
+        lambda start, stop: float(limits_for(start, stop)["mean"].iloc[0]),
+        period_min, baseline_length, shift_rule_threshold,
+    )
+
+    n = len(result)
+    phase_col = np.zeros(n, dtype=int)
+    in_calc = np.zeros(n, dtype=bool)
+    starts = [start for start, _ in periods] + [n]
+    if is_denominator_chart:
+        size_col = value_col if numerator_col is not None else limit_kwargs["subgroup_col"]
+        sizes = data[size_col].to_numpy(dtype=float)
+
+    for phase, (calc_start, calc_stop) in enumerate(periods):
+        rows = slice(starts[phase], starts[phase + 1])
+        phase_col[rows] = phase
+        in_calc[calc_start:calc_stop] = True
+        calc = limits_for(calc_start, calc_stop)
+
+        if is_denominator_chart:
+            # Per-point limits from the period's centre line and each point's own size
+            centre = float(calc["mean"].iloc[0])
+            spread = centre * (1 - centre) if chart_type == "p" else centre
+            sigma = np.sqrt(spread / sizes[rows])
+            result.iloc[rows, result.columns.get_loc("mean")] = centre
+            for col, k in (("ucl", 3), ("lcl", -3), ("uwl", 2), ("lwl", -2)):
+                limit = centre + k * sigma
+                if k < 0:
+                    limit = np.clip(limit, 0, None)
+                result.iloc[rows, result.columns.get_loc(col)] = limit
+        else:
+            for col in ("mean", "ucl", "lcl", "uwl", "lwl"):
+                result.iloc[rows, result.columns.get_loc(col)] = calc[col].iloc[0]
+
+    result["rebase_phase"] = phase_col
+    result["in_calculation_period"] = in_calc
+    result.attrs["rebase_log"] = log
+    return result
+
+
+def _stable_shift_periods(
+    values: np.ndarray,
+    centre_of,
+    period_min: int,
+    baseline_length: int,
+    threshold: int,
+) -> tuple[list[tuple[int, int]], list[str]]:
+    """Return the calculation periods ``[(start, stop), ...]`` and a decision log.
+
+    *centre_of(start, stop)* gives the centre line of limits calculated from
+    ``values[start:stop]``.
+    """
+    n = len(values)
+    if n < period_min:
+        return [(0, n)], [
+            f"Fewer than {period_min} points: one set of limits from all {n} points."
+        ]
+
+    base = min(baseline_length, n)
+    periods = [(0, base)]
+    log = [f"Limits established from points 1-{base}."]
+    centre = centre_of(0, base)
+    counter = base
+
+    while True:
+        if n - counter < period_min:
+            log.append("Insufficient remaining data to re-establish limits.")
+            break
+
+        sides = _run_sides(values, centre)
+        runs = _forward_run_lengths(sides)
+        hits = np.nonzero(runs[counter:] >= threshold)[0]
+        if not hits.size:
+            log.append("No further shift rule breaks.")
+            break
+
+        start = counter + int(hits[0])
+        if n - start < period_min:
+            log.append(
+                f"Shift at point {start + 1}, but fewer than {period_min} points "
+                "remain to form new limits."
+            )
+            break
+
+        direction = sides[start]
+        stop = start + period_min
+        candidate_centre = centre_of(start, stop)
+        cand_sides = _run_sides(values, candidate_centre)
+        cand_runs = _forward_run_lengths(cand_sides)
+        window = slice(start, stop)
+        # Runs are measured into later data, so overhanging reversions count
+        opposing = (cand_sides[window] == -direction) & (cand_runs[window] >= threshold)
+        if opposing.any():
+            log.append(
+                f"Shift at point {start + 1} rejected: it reverts within the "
+                "candidate period."
+            )
+            counter = start + 1
+            continue
+
+        last = stop - 1
+        if cand_sides[last] == -direction:
+            run_start = last
+            while run_start > start and cand_sides[run_start - 1] == cand_sides[last]:
+                run_start -= 1
+            if run_start + cand_runs[run_start] >= n:
+                log.append(
+                    f"Shift at point {start + 1} not yet confirmed: the final run of "
+                    "the candidate period could still become a reversion. "
+                    "Waiting for more data."
+                )
+                break
+
+        periods.append((start, stop))
+        log.append(
+            f"Shift at point {start + 1} accepted: limits re-established from "
+            f"points {start + 1}-{stop}."
+        )
+        centre = candidate_centre
+        counter = stop
+
+    return periods, log
+
+
+def _run_sides(values: np.ndarray, centre: float) -> np.ndarray:
+    """+1 above, -1 below, 0 on the centre line or missing (which ends a run)."""
+    sides = np.sign(values - centre)
+    sides[np.isnan(sides)] = 0
+    return sides.astype(int)
+
+
+def _forward_run_lengths(sides: np.ndarray) -> np.ndarray:
+    """Length of the same-side run starting at each point and running forwards."""
+    n = len(sides)
+    out = np.zeros(n, dtype=int)
+    for i in range(n - 1, -1, -1):
+        if sides[i] == 0:
+            continue
+        out[i] = out[i + 1] + 1 if i + 1 < n and sides[i + 1] == sides[i] else 1
+    return out
+
+
+def _rebase_legacy(
+    data: pd.DataFrame,
+    limit_kwargs: dict,
+    improvement_direction: str,
+    min_phase_length: int,
+    rebase_on: str,
+    baseline: int,
+) -> pd.DataFrame:
+    """Earlier abspc rebasing — see :func:`rebase_control_limits`."""
+    value_col = limit_kwargs["value_col"]
+
+    # Baseline limits over the full dataset
+    result = calculate_control_limits(data, **limit_kwargs)
     result["rebase_phase"] = 0
 
     phase = 0
@@ -518,7 +782,10 @@ def rebase_control_limits(
 
         rel_idx = _find_improvement_shift_start(
             values, mean_arr, improvement_direction, min_phase_length,
-            rebase_on=rebase_on, min_start=baseline,
+            # The baseline guards only the first set of limits; later phases
+            # need just a full shift run of their own.
+            rebase_on=rebase_on,
+            min_start=baseline if phase == 0 else min_phase_length,
         )
         if rel_idx is None:
             break  # No further improvement detected in this phase
@@ -536,13 +803,7 @@ def rebase_control_limits(
         # against a centre line that was contaminated by the later shift.
         prev_phase_raw = data.iloc[phase_start:abs_rebase].reset_index(drop=True)
         if len(prev_phase_raw) >= 2:
-            prev_phase_result = calculate_control_limits(
-                prev_phase_raw,
-                chart_type=chart_type,
-                value_col=value_col,
-                subgroup_col=subgroup_col,
-                numerator_col=numerator_col,
-            )
+            prev_phase_result = calculate_control_limits(prev_phase_raw, **limit_kwargs)
             for col in ("mean", "ucl", "lcl", "uwl", "lwl"):
                 if col in prev_phase_result.columns:
                     result.iloc[
@@ -551,13 +812,7 @@ def rebase_control_limits(
 
         # Recalculate limits for the new phase using the original raw data
         new_phase_raw = data.iloc[abs_rebase:].reset_index(drop=True)
-        new_phase_result = calculate_control_limits(
-            new_phase_raw,
-            chart_type=chart_type,
-            value_col=value_col,
-            subgroup_col=subgroup_col,
-            numerator_col=numerator_col,
-        )
+        new_phase_result = calculate_control_limits(new_phase_raw, **limit_kwargs)
 
         phase += 1
         # Write the new phase's limits back into the full result DataFrame
@@ -572,6 +827,8 @@ def rebase_control_limits(
 
         phase_start = abs_rebase
 
+    # Every legacy phase is calculated from all of its own points
+    result["in_calculation_period"] = True
     return result
 
 

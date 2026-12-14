@@ -9,7 +9,7 @@ Three visualisation extensions are provided:
 
 | Extension | Folder / package | Purpose |
 |-----------|------------------|---------|
-| **NHS MDC SPC Chart** | `abspc-spc-chart` | Full SPC chart (XmR, p, p′, u, u′, c, t, g, run) |
+| **NHS MDC SPC Chart** | `abspc-spc-chart` | Full SPC chart (I, p, p′, u, u′, c, t, g, run) |
 | **NHS MDC Summary Table** | `abspc-summary-table` | Variation & assurance icons per measure |
 | **NHS MDC Variation Icon** | `abspc-variation-icon` | Single-measure KPI tile with MDC icons |
 
@@ -195,18 +195,19 @@ true; the extensions handle this for the boolean settings.
 
 | Property | Default | Notes |
 |----------|---------|-------|
-| Chart type | Auto-detect | `auto`, XmR, p, p′, u, u′, c, t, g, run |
-| Improvement direction | Higher is better | Drives improvement/concern colouring and the variation icon. *Not set* draws a plain SPC chart: no MDC colours or icons, all SPC logic retained |
+| Chart type | Auto-detect | `auto`, I chart, p, p′, u, u′, c, t, g, run. An expression may return `i` or `xmr` for the I chart, and a trailing "chart" is ignored (`I Chart`, `T chart`). A t chart takes the number of events per date and plots the days between events |
+| Improvement direction | Higher is better | Drives improvement/concern colouring and the variation icon. *Not set* draws a plain SPC chart: purple special-cause points and variation icon, no other MDC icons, all SPC logic retained |
 | Use target / Target value | Off | Adds a target line and enables the assurance icon. Switch to Expression to drive it from a variable or configuration table |
-| Auto-rebase on sustained shift | Off | Recalculates limits from the start of a sustained shift |
-| Rebase on | Improvement only | `improvement`, `worsening`, or `any` |
-| Baseline points before rebasing | 15 | Points that must accumulate in a phase before a rebase |
-| Points required to confirm a shift | 8 | NHS MDC shift rule (Rule 2) run length |
+| Points for a shift or trend | 8 | Run length for the shift rule (Rule 2), the trend rule (Rule 3) and auto-rebasing. Replaces *Points required to confirm a shift*; older objects keep their saved value |
+| Auto-rebase on sustained shift | Off | Re-establishes limits with the Stable Shift Algorithm |
+| Baseline points | 15 | Points in the first set of limits |
+| Points per set of limits after a shift | 21 | Points needed to re-establish limits after a shift (24 suits monthly data) |
 
 **Display**
 
 | Property | Default | Available on |
 |----------|---------|--------------|
+| Show chart title | on | Chart, Icon |
 | Chart title (expression allowed) | measure name + chart type | Chart, Icon |
 | Decimal places | 2 | All |
 | Show control limits / warning limits (2σ) / zone C (1σ) / centre line / target line | on / off / off / on / on | Chart |

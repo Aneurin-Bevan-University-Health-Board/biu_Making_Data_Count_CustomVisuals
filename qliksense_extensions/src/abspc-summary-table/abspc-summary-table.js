@@ -59,15 +59,15 @@ define([
         autoRebaseMode: 'fixed',
         autoRebase: false,
         autoRebaseExpression: '',
-        rebaseOnMode: 'fixed',
-        rebaseOn: 'improvement',
-        rebaseOnExpression: '',
+        periodMinMode: 'fixed',
+        periodMin: 21,
+        periodMinExpression: '',
         baselineMode: 'fixed',
         baseline: 15,
         baselineExpression: '',
-        minPhaseLengthMode: 'fixed',
-        minPhaseLength: 8,
-        minPhaseLengthExpression: '',
+        shiftPointsMode: 'fixed',
+        shiftPoints: 8,
+        shiftPointsExpression: '',
         decimals: 2,
         allowSelections: true,
         showBuildStamp: true,
@@ -126,37 +126,40 @@ define([
               ? dimensionCount + (hasDenominator ? 2 : 1) : null
           });
 
+          var rebase = propsUi.rebaseSettings(props);
           var analysisOptions = {
-            chartType: propsUi.settingText(props, 'chartType', 'auto', propsUi.CHART_TYPE_VALUES),
+            chartType: propsUi.settingChartType(props),
             improvementDirection: propsUi.settingText(
               props, 'improvementDirection', 'high', propsUi.DIRECTION_VALUES
             ),
             target: propsUi.settingBoolean(props, 'useTarget', false)
-              ? settingNumber(props, 'target', null) : null,
-            autoRebase: propsUi.settingBoolean(props, 'autoRebase', false),
-            rebaseOn: propsUi.settingText(props, 'rebaseOn', 'improvement', propsUi.REBASE_VALUES),
-            baseline: propsUi.settingValue(props, 'baseline', 15),
-            minPhaseLength: settingNumber(props, 'minPhaseLength', 8)
+              ? settingNumber(props, 'target', null) : null
           };
 
           var tableRows = groups.map(function (group) {
-            var labels = group.series.labels;
             var row = {
               label: group.label,
               description: group.description,
               elemNumber: group.elemNumber,
-              latestLabel: labels.length ? labels[labels.length - 1] : ''
+              latestLabel: ''
             };
             try {
-              row.analysis = engine.analyse(group.series.values, {
+              var series = analysisOptions.chartType === 't'
+                ? qlikData.toEventIntervals(group.series)
+                : group.series;
+              if (analysisOptions.chartType === 't' && !series.values.length) {
+                throw new Error('A t-chart needs at least two events');
+              }
+              row.latestLabel = series.labels.length ? series.labels[series.labels.length - 1] : '';
+              row.analysis = engine.analyse(series.values, {
                 chartType: analysisOptions.chartType,
-                subgroupSizes: group.series.denominators,
+                subgroupSizes: series.denominators,
                 improvementDirection: analysisOptions.improvementDirection,
-                target: group.series.targets || analysisOptions.target,
-                autoRebase: analysisOptions.autoRebase,
-                rebaseOn: analysisOptions.rebaseOn,
-                baseline: analysisOptions.baseline,
-                minPhaseLength: analysisOptions.minPhaseLength
+                target: series.targets || analysisOptions.target,
+                autoRebase: rebase.autoRebase,
+                periodMin: rebase.periodMin,
+                baseline: rebase.baseline,
+                shiftPoints: rebase.shiftPoints
               });
             } catch (error) {
               row.error = error.message;

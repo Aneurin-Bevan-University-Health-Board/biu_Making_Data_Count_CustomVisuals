@@ -12,10 +12,6 @@ define(['./lib/props-ui'], function (propsUi) {
     var props = data.props || {};
     return props.useTargetMode === 'expression' || !!props.useTarget;
   }
-  function whenAutoRebase(data) {
-    var props = data.props || {};
-    return props.autoRebaseMode === 'expression' || !!props.autoRebase;
-  }
 
   function merge(target, source) {
     Object.keys(source).forEach(function (key) { target[key] = source[key]; });
@@ -53,35 +49,7 @@ define(['./lib/props-ui'], function (propsUi) {
     extraShow: whenUseTarget
   }));
 
-  merge(analysisItems, propsUi.booleanItems({
-    key: 'autoRebase',
-    label: 'Auto-rebase on sustained shift',
-    defaultValue: false
-  }));
-
-  merge(analysisItems, propsUi.choiceItems({
-    key: 'rebaseOn',
-    label: 'Rebase on',
-    options: propsUi.REBASE_OPTIONS,
-    defaultValue: 'improvement',
-    allowed: propsUi.REBASE_VALUES,
-    extraShow: whenAutoRebase
-  }));
-
-  merge(analysisItems, propsUi.numberItems({
-    key: 'baseline',
-    label: 'Baseline points before rebasing',
-    defaultValue: 15,
-    hint: 'Start with = to use a variable, e.g. =$(vBaseline). Must return a whole number of 0 or more.',
-    extraShow: whenAutoRebase
-  }));
-
-  merge(analysisItems, propsUi.numberItems({
-    key: 'minPhaseLength',
-    label: 'Points required to confirm a shift',
-    defaultValue: 8,
-    extraShow: whenAutoRebase
-  }));
+  merge(analysisItems, propsUi.rebaseItems());
 
   return {
     type: 'items',

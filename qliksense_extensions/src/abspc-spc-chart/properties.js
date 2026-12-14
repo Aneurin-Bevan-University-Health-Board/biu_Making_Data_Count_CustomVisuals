@@ -3,8 +3,8 @@
  * =============
  * Property panel definition for the NHS MDC SPC Chart Qlik Sense extension.
  *
- * Chart type, improvement direction, target, rebase behaviour, baseline and
- * minimum phase length each offer a Fixed / Expression switch, so they can be
+ * Chart type, improvement direction, target and the rebase settings each
+ * offer a Fixed / Expression switch, so they can be
  * set from the UI or driven by a variable or configuration table.
  */
 define(['./lib/props-ui'], function (propsUi) {
@@ -15,10 +15,6 @@ define(['./lib/props-ui'], function (propsUi) {
   function whenUseTarget(data) {
     var props = data.props || {};
     return props.useTargetMode === 'expression' || !!props.useTarget;
-  }
-  function whenAutoRebase(data) {
-    var props = data.props || {};
-    return props.autoRebaseMode === 'expression' || !!props.autoRebase;
   }
 
   function merge(target, source) {
@@ -63,35 +59,7 @@ define(['./lib/props-ui'], function (propsUi) {
     label: 'Only one measure is charted. Set the target above, or switch the target to Expression to drive it from a variable or configuration table \u2014 never add it as a second measure.'
   };
 
-  merge(analysisItems, propsUi.booleanItems({
-    key: 'autoRebase',
-    label: 'Auto-rebase on sustained shift',
-    defaultValue: false
-  }));
-
-  merge(analysisItems, propsUi.choiceItems({
-    key: 'rebaseOn',
-    label: 'Rebase on',
-    options: propsUi.REBASE_OPTIONS,
-    defaultValue: 'improvement',
-    allowed: propsUi.REBASE_VALUES,
-    extraShow: whenAutoRebase
-  }));
-
-  merge(analysisItems, propsUi.numberItems({
-    key: 'baseline',
-    label: 'Baseline points before rebasing',
-    defaultValue: 15,
-    hint: 'Start with = to use a variable, e.g. =$(vBaseline). Must return a whole number of 0 or more.',
-    extraShow: whenAutoRebase
-  }));
-
-  merge(analysisItems, propsUi.numberItems({
-    key: 'minPhaseLength',
-    label: 'Points required to confirm a shift',
-    defaultValue: 8,
-    extraShow: whenAutoRebase
-  }));
+  merge(analysisItems, propsUi.rebaseItems());
 
   var analysisSection = {
     type: 'items',
@@ -103,12 +71,19 @@ define(['./lib/props-ui'], function (propsUi) {
     type: 'items',
     label: 'Display',
     items: {
+      showTitle: {
+        type: 'boolean',
+        label: 'Show chart title',
+        ref: 'props.showTitle',
+        defaultValue: true
+      },
       title: {
         type: 'string',
         label: 'Chart title',
         ref: 'props.title',
         expression: 'optional',
-        defaultValue: ''
+        defaultValue: '',
+        show: function (data) { return !data.props || data.props.showTitle !== false; }
       },
       decimals: {
         type: 'number',

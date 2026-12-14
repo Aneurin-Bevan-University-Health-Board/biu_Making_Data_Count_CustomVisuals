@@ -358,21 +358,34 @@ class TestDetectSpecialCauses:
         flags = detect_special_causes(result)
         assert not flags["rule2"].any()
 
-    def test_rule3_detects_trend_six_points(self):
-        """Six consecutive strictly increasing points should trigger Rule 3."""
-        values = [1, 2, 3, 4, 5, 6, 5, 5, 5, 5]
+    def test_rule3_detects_trend_eight_points(self):
+        """Eight consecutive strictly increasing points should trigger Rule 3."""
+        values = [1, 2, 3, 4, 5, 6, 7, 8, 5, 5, 5, 5]
         df = pd.DataFrame({"value": values})
         result = calculate_control_limits(df, chart_type="XmR")
         flags = detect_special_causes(result)
-        assert flags["rule3"].iloc[:6].all()
+        assert flags["rule3"].iloc[:8].all()
 
-    def test_rule3_not_triggered_with_five_points(self):
-        """Only 5 increasing points — should NOT trigger Rule 3 (uses 6)."""
-        values = [1, 2, 3, 4, 5, 3, 3, 3, 3, 3]
+    def test_rule3_not_triggered_with_seven_points(self):
+        """Only 7 increasing points — should NOT trigger Rule 3 (uses 8)."""
+        values = [1, 2, 3, 4, 5, 6, 7, 3, 3, 3, 3, 3]
         df = pd.DataFrame({"value": values})
         result = calculate_control_limits(df, chart_type="XmR")
         flags = detect_special_causes(result)
         assert not flags["rule3"].any()
+
+    def test_shift_points_drives_shift_and_trend(self):
+        """One shift_points value sets the run length of both rules."""
+        trend = pd.DataFrame({"value": [1, 2, 3, 4, 5, 6, 3, 3, 3, 3]})
+        shift = pd.DataFrame({"value": [5, 5, 5, 5, 20, 20, 20, 20, 20, 20]})
+        trend_flags = detect_special_causes(
+            calculate_control_limits(trend, chart_type="XmR"), shift_points=6
+        )
+        shift_flags = detect_special_causes(
+            calculate_control_limits(shift, chart_type="XmR"), shift_points=6
+        )
+        assert trend_flags["rule3"].iloc[:6].all()
+        assert shift_flags["rule2"].iloc[4:].all()
 
     def test_rule4_two_in_three(self):
         """2 of 3 consecutive points in warning zone on same side trigger Rule 4."""
@@ -434,13 +447,13 @@ class TestDetectRunChartSignals:
         # Indices 8–15 are all > median; they form an 8-point shift
         assert flags["run_shift"].iloc[8:].all()
 
-    def test_run_trend_six_points(self):
-        """Six consecutive increasing points should trigger run_trend."""
-        values = [1, 2, 3, 4, 5, 6, 5, 5, 5, 5]
+    def test_run_trend_eight_points(self):
+        """Eight consecutive increasing points should trigger run_trend."""
+        values = [1, 2, 3, 4, 5, 6, 7, 8, 5, 5, 5, 5]
         df = pd.DataFrame({"value": values})
         result = calculate_control_limits(df, chart_type="run")
         flags = detect_run_chart_signals(result)
-        assert flags["run_trend"].iloc[:6].all()
+        assert flags["run_trend"].iloc[:8].all()
 
     def test_run_signal_is_union(self, xmr_data):
         result = calculate_control_limits(xmr_data, chart_type="run")
@@ -476,7 +489,8 @@ class TestRebaseControlLimits:
         values = [5.0] * 10 + [30.0] * 10
         df = pd.DataFrame({"value": values})
         result = rebase_control_limits(
-            df, chart_type="XmR", improvement_direction="high", baseline=0
+            df, chart_type="XmR", improvement_direction="high", baseline=0,
+            method="legacy",
         )
         assert result["rebase_phase"].max() >= 1
         assert result["rebase_phase"].iloc[10] == 1
@@ -486,7 +500,8 @@ class TestRebaseControlLimits:
         values = [30.0] * 10 + [5.0] * 10
         df = pd.DataFrame({"value": values})
         result = rebase_control_limits(
-            df, chart_type="XmR", improvement_direction="low", baseline=0
+            df, chart_type="XmR", improvement_direction="low", baseline=0,
+            method="legacy",
         )
         assert result["rebase_phase"].max() >= 1
 
@@ -495,7 +510,8 @@ class TestRebaseControlLimits:
         values = [5.0] * 10 + [30.0] * 10
         df = pd.DataFrame({"value": values})
         result = rebase_control_limits(
-            df, chart_type="XmR", improvement_direction="high", baseline=0
+            df, chart_type="XmR", improvement_direction="high", baseline=0,
+            method="legacy",
         )
         mean_phase0 = result.loc[result["rebase_phase"] == 0, "mean"].iloc[0]
         mean_phase1 = result.loc[result["rebase_phase"] == 1, "mean"].iloc[0]
@@ -734,6 +750,8 @@ class TestIChartAlias:
 
 
 class TestRebaseOn:
+    """Legacy method: rebase_on only applies to method='legacy'."""
+
     def test_invalid_rebase_on_raises(self, xmr_data):
         with pytest.raises(ValueError, match="rebase_on"):
             rebase_control_limits(
@@ -756,6 +774,7 @@ class TestRebaseOn:
         result = rebase_control_limits(
             two_shift_series, chart_type="XmR",
             improvement_direction="high", rebase_on="improvement", baseline=0,
+            method="legacy",
         )
         phases = result["rebase_phase"].to_numpy()
         # Boundary at the upward shift (index 2); nothing before it.
@@ -768,6 +787,7 @@ class TestRebaseOn:
         result = rebase_control_limits(
             two_shift_series, chart_type="XmR",
             improvement_direction="high", rebase_on="worsening", baseline=0,
+            method="legacy",
         )
         phases = result["rebase_phase"].to_numpy()
         # No rebase at the upward shift; first boundary at the downward shift.
@@ -778,6 +798,7 @@ class TestRebaseOn:
         result = rebase_control_limits(
             two_shift_series, chart_type="XmR",
             improvement_direction="high", rebase_on="any", baseline=0,
+            method="legacy",
         )
         phases = result["rebase_phase"].to_numpy()
         # Earliest sustained shift is the upward one at index 2.
@@ -821,7 +842,8 @@ class TestBaseline:
         values = [5.0] * 10 + [30.0] * 10  # shift at index 10
         df = pd.DataFrame({"value": values})
         result = rebase_control_limits(
-            df, chart_type="XmR", improvement_direction="high", baseline=15
+            df, chart_type="XmR", improvement_direction="high", baseline=15,
+            method="legacy",
         )
         # The shift (index 10) falls within the 15-point baseline → no rebase.
         assert (result["rebase_phase"] == 0).all()
@@ -831,7 +853,8 @@ class TestBaseline:
         values = [5.0] * 10 + [30.0] * 10
         df = pd.DataFrame({"value": values})
         result = rebase_control_limits(
-            df, chart_type="XmR", improvement_direction="high", baseline=0
+            df, chart_type="XmR", improvement_direction="high", baseline=0,
+            method="legacy",
         )
         assert result["rebase_phase"].max() >= 1
         assert result["rebase_phase"].iloc[10] == 1
@@ -842,10 +865,12 @@ class TestBaseline:
         values = [10.0, 12.0] * 8 + [40.0] * 10
         df = pd.DataFrame({"value": values})
         result_small = rebase_control_limits(
-            df, chart_type="XmR", improvement_direction="high", baseline=0
+            df, chart_type="XmR", improvement_direction="high", baseline=0,
+            method="legacy",
         )
         result_large = rebase_control_limits(
-            df, chart_type="XmR", improvement_direction="high", baseline=15
+            df, chart_type="XmR", improvement_direction="high", baseline=15,
+            method="legacy",
         )
         # The shift at/after index 16 lies beyond a baseline of 15, so it is
         # still detected.
@@ -864,3 +889,112 @@ class TestBaseline:
         assert _find_improvement_shift_start(
             v, mean, "high", 8, rebase_on="improvement", min_start=5
         ) is None
+
+
+# ---------------------------------------------------------------------------
+# Stable Shift Algorithm (default rebasing method, as in autospc)
+# ---------------------------------------------------------------------------
+
+
+def _stable(n):
+    """n points alternating 10 / 12 around a centre of 11 (no runs)."""
+    return [10.0, 12.0] * (n // 2) + [10.0] * (n % 2)
+
+
+class TestStableShift:
+    def test_is_default_method(self):
+        values = _stable(21) + [30.0, 32.0] * 15
+        df = pd.DataFrame({"value": values})
+        default = rebase_control_limits(df, chart_type="XmR")
+        explicit = rebase_control_limits(df, chart_type="XmR", method="stable_shift")
+        pd.testing.assert_frame_equal(default, explicit)
+
+    def test_sustained_shift_is_accepted(self):
+        values = _stable(21) + [30.0, 32.0] * 15
+        result = rebase_control_limits(pd.DataFrame({"value": values}), chart_type="XmR")
+        phases = result["rebase_phase"].to_numpy()
+        assert (phases[:21] == 0).all()
+        assert (phases[21:] == 1).all()
+        assert result["mean"].iloc[0] == pytest.approx(np.mean(values[:21]))
+        assert result["mean"].iloc[-1] == pytest.approx(np.mean(values[21:42]))
+
+    def test_limits_fixed_to_calculation_period(self):
+        values = _stable(21) + [30.0, 32.0] * 15
+        result = rebase_control_limits(pd.DataFrame({"value": values}), chart_type="XmR")
+        in_calc = result["in_calculation_period"].to_numpy()
+        assert in_calc[:21].all()
+        assert in_calc[21:42].all()
+        assert not in_calc[42:].any()
+        # Extended limits equal the candidate period's own limits
+        assert result["ucl"].iloc[-1] == pytest.approx(result["ucl"].iloc[21])
+
+    def test_no_regrets_when_data_is_added(self):
+        values = _stable(21) + [30.0, 32.0] * 15
+        before = rebase_control_limits(pd.DataFrame({"value": values}), chart_type="XmR")
+        after = rebase_control_limits(
+            pd.DataFrame({"value": values + [31.0, 33.0, 30.0]}), chart_type="XmR"
+        )
+        for col in ("mean", "ucl", "lcl"):
+            np.testing.assert_allclose(
+                after[col].to_numpy()[: len(values)], before[col].to_numpy()
+            )
+
+    def test_transient_shift_is_rejected(self):
+        """A shift that reverts within the candidate period does not rebase."""
+        values = _stable(21) + [30.0] * 10 + _stable(30)
+        result = rebase_control_limits(pd.DataFrame({"value": values}), chart_type="XmR")
+        assert (result["rebase_phase"] == 0).all()
+        assert any("rejected" in entry for entry in result.attrs["rebase_log"])
+
+    def test_waits_while_final_run_could_still_revert(self):
+        values = _stable(21) + [30.0] * 14 + _stable(7)
+        result = rebase_control_limits(pd.DataFrame({"value": values}), chart_type="XmR")
+        assert (result["rebase_phase"] == 0).all()
+        assert any("Waiting" in entry for entry in result.attrs["rebase_log"])
+
+    def test_accepts_once_final_run_ends(self):
+        values = _stable(21) + [30.0] * 14 + _stable(7) + [30.0]
+        result = rebase_control_limits(pd.DataFrame({"value": values}), chart_type="XmR")
+        assert result["rebase_phase"].iloc[21] == 1
+
+    def test_worsening_shift_also_rebases(self):
+        values = _stable(21) + [0.0, 2.0] * 15
+        result = rebase_control_limits(
+            pd.DataFrame({"value": values}), chart_type="XmR", improvement_direction="high"
+        )
+        assert result["rebase_phase"].iloc[21] == 1
+
+    def test_short_series_uses_all_points(self, xmr_data):
+        result = rebase_control_limits(xmr_data, chart_type="XmR")
+        plain = calculate_control_limits(xmr_data, chart_type="XmR")
+        assert (result["rebase_phase"] == 0).all()
+        assert result["in_calculation_period"].all()
+        np.testing.assert_allclose(result["ucl"], plain["ucl"])
+
+    def test_period_min_controls_first_period(self):
+        values = _stable(24) + [30.0, 32.0] * 15
+        result = rebase_control_limits(
+            pd.DataFrame({"value": values}), chart_type="XmR", period_min=24
+        )
+        assert result["in_calculation_period"].iloc[:24].all()
+        assert result["rebase_phase"].iloc[24] == 1
+
+    def test_p_chart_extends_limits_with_each_points_size(self):
+        sizes = [100, 200] * 30
+        counts = [10, 22] * 11 + [30, 64] * 19
+        df = pd.DataFrame({"value": counts[:60], "subgroup_size": sizes})
+        result = rebase_control_limits(df, chart_type="p", period_min=21)
+        assert result["rebase_phase"].iloc[-1] >= 1
+        last = result.iloc[-1]
+        centre = last["mean"]
+        expected = centre + 3 * np.sqrt(centre * (1 - centre) / last["subgroup_size"])
+        assert last["ucl"] == pytest.approx(expected)
+        assert result["value"].max() <= 1.0
+
+    def test_invalid_method_raises(self, xmr_data):
+        with pytest.raises(ValueError, match="method"):
+            rebase_control_limits(xmr_data, chart_type="XmR", method="magic")
+
+    def test_invalid_period_min_raises(self, xmr_data):
+        with pytest.raises(ValueError, match="period_min"):
+            rebase_control_limits(xmr_data, chart_type="XmR", period_min=1)

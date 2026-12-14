@@ -290,7 +290,8 @@
    *
    * @param {Array} rows qMatrix rows.
    * @param {Object} spec `{labelIndex, valueIndex, denominatorIndex, targetIndex}`.
-   * @returns {Object} `{labels, values, denominators, targets, elemNumbers}`
+   * @returns {Object} `{labels, values, denominators, targets, elemNumbers, positions}`;
+   *   `positions` holds each period's numeric value (a date serial for dates).
    */
   function toSeries(rows, spec) {
     var labelIndex = spec.labelIndex === undefined ? 0 : spec.labelIndex;
@@ -298,16 +299,22 @@
     var denominatorIndex = spec.denominatorIndex;
     var targetIndex = spec.targetIndex;
 
-    var series = { labels: [], values: [], denominators: [], targets: [], elemNumbers: [] };
+    var series = {
+      labels: [], values: [], denominators: [], targets: [], elemNumbers: [], positions: []
+    };
 
     rows.forEach(function (row) {
       var value = cellNumber(row[valueIndex]);
       if (!isFinite(value)) { return; }
+      // A null period (shown as "-") cannot be placed in time, e.g. the excluded current week
+      var labelCell = labelIndex === null ? null : row[labelIndex];
+      if (labelCell && (labelCell.qIsNull || labelCell.qElemNumber === -2)) { return; }
 
       series.labels.push(labelIndex === null ? '' : cellText(row[labelIndex]));
       series.elemNumbers.push(
         labelIndex === null || !row[labelIndex] ? null : row[labelIndex].qElemNumber
       );
+      series.positions.push(labelCell ? cellNumber(labelCell) : NaN);
       series.values.push(value);
 
       if (denominatorIndex !== undefined && denominatorIndex !== null) {
@@ -332,6 +339,43 @@
     }
 
     return series;
+  }
+
+  /**
+   * Turn a count of events per period into a t-chart series: one point per
+   * event after the first, valued at the time since the event before it.
+   * Time is in days when every period is a date (or other number), otherwise
+   * in periods; events in the same period are 0 apart.
+   *
+   * @param {Object} series Output of `toSeries`, in time order.
+   * @returns {Object} A series of `{labels, values, elemNumbers, positions}`
+   *   plus `unit` ('days' or 'periods').
+   */
+  function toEventIntervals(series) {
+    var useDates = series.positions.length === series.values.length &&
+      series.positions.every(function (p) { return isFinite(p); });
+    var out = {
+      labels: [], values: [], denominators: null, targets: null, elemNumbers: [], positions: [],
+      unit: useDates ? 'days' : 'periods'
+    };
+    var previous = null;
+    series.values.forEach(function (count, i) {
+      if (count < 0 || count % 1 !== 0) {
+        throw new Error('A t-chart needs the number of events in each period as a whole number, but ' +
+          series.labels[i] + ' has ' + count + '.');
+      }
+      var at = useDates ? series.positions[i] : i;
+      for (var k = 0; k < count; k++) {
+        if (previous !== null) {
+          out.labels.push(series.labels[i]);
+          out.elemNumbers.push(series.elemNumbers[i]);
+          out.positions.push(at);
+          out.values.push(at - previous);
+        }
+        previous = at;
+      }
+    });
+    return out;
   }
 
   /**
@@ -387,6 +431,7 @@
     MAX_CELLS_PER_PAGE: MAX_CELLS_PER_PAGE,
     fetchRows: fetchRows,
     toSeries: toSeries,
+    toEventIntervals: toEventIntervals,
     groupSeries: groupSeries,
     createFormatter: createFormatter,
     measureFormatter: measureFormatter,

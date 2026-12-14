@@ -59,15 +59,16 @@ define([
         autoRebaseMode: 'fixed',
         autoRebase: false,
         autoRebaseExpression: '',
-        rebaseOnMode: 'fixed',
-        rebaseOn: 'improvement',
-        rebaseOnExpression: '',
+        periodMinMode: 'fixed',
+        periodMin: 21,
+        periodMinExpression: '',
         baselineMode: 'fixed',
         baseline: 15,
         baselineExpression: '',
-        minPhaseLengthMode: 'fixed',
-        minPhaseLength: 8,
-        minPhaseLengthExpression: '',
+        shiftPointsMode: 'fixed',
+        shiftPoints: 8,
+        shiftPointsExpression: '',
+        showTitle: true,
         title: '',
         decimals: 2,
         showControlLimits: true,
@@ -140,6 +141,15 @@ define([
             targetIndex: null
           });
 
+          var chartType = propsUi.settingChartType(props);
+          if (chartType === 't') {
+            series = qlikData.toEventIntervals(series);
+            if (!series.values.length) {
+              render.renderMessage(element, 'A t-chart needs at least two events.');
+              return;
+            }
+          }
+
           if (!series.values.length) {
             render.renderMessage(element, 'No numeric values to display.');
             return;
@@ -150,24 +160,50 @@ define([
             ? settingNumber(props, 'target', null)
             : null;
 
+          var rebase = propsUi.rebaseSettings(props);
           var analysis = engine.analyse(series.values, {
-            chartType: propsUi.settingText(props, 'chartType', 'auto', propsUi.CHART_TYPE_VALUES),
+            chartType: chartType,
             subgroupSizes: series.denominators,
             improvementDirection: propsUi.settingText(
               props, 'improvementDirection', 'high', propsUi.DIRECTION_VALUES
             ),
             target: targetValue,
-            autoRebase: propsUi.settingBoolean(props, 'autoRebase', false),
-            rebaseOn: propsUi.settingText(props, 'rebaseOn', 'improvement', propsUi.REBASE_VALUES),
-            baseline: propsUi.settingValue(props, 'baseline', 15),
-            minPhaseLength: settingNumber(props, 'minPhaseLength', 8)
+            autoRebase: rebase.autoRebase,
+            periodMin: rebase.periodMin,
+            baseline: rebase.baseline,
+            shiftPoints: rebase.shiftPoints
           });
 
-          var title = props.title;
-          if (!title) {
+          var title = '';
+          if (props.showTitle !== false) {
             var measureLabel = hyperCube.qMeasureInfo[0].qFallbackTitle || 'Value';
-            title = measureLabel + ' \u2014 ' +
-              (render.CHART_TYPE_LABELS[analysis.chartType] || analysis.chartType);
+            title = props.title || measureLabel + ' \u2014 ' + (series.unit
+              ? series.unit + ' between events (t chart)'
+              : (render.CHART_TYPE_LABELS[analysis.chartType] || analysis.chartType));
+          }
+
+          // Zoom survives repaints (resize etc.) but resets when the data changes
+          var zoomKey = series.values.length + '|' + series.labels[0] + '|' +
+            series.labels[series.labels.length - 1];
+          if (!self.nhsMdcZoom || self.nhsMdcZoom.key !== zoomKey) {
+            self.nhsMdcZoom = { key: zoomKey, view: null };
+          }
+          var zoomState = self.nhsMdcZoom;
+          var qlikOptions = self.options || {};
+          // interactionState 2 = edit mode, where dragging moves the object
+          var interactive = !qlikOptions.noInteraction && qlikOptions.interactionState !== 2;
+          var allowSelections = props.allowSelections !== false;
+
+          function selectIndices(indices, toggle) {
+            var elems = [];
+            indices.forEach(function (index) {
+              var elemNumber = series.elemNumbers[index];
+              if (elemNumber !== null && elemNumber !== undefined && elemNumber >= 0 &&
+                elems.indexOf(elemNumber) === -1) {
+                elems.push(elemNumber);
+              }
+            });
+            if (elems.length) { self.selectValues(0, elems, toggle); }
           }
 
           render.renderChart(element, analysis, {
@@ -177,6 +213,7 @@ define([
             title: title,
             decimals: numberOr(props.decimals, 2),
             formatValue: qlikData.measureFormatter(layout, 0, numberOr(props.decimals, 2)),
+            valueLabel: series.unit ? series.unit + ' since the previous event' : null,
             showControlLimits: props.showControlLimits !== false,
             showWarningLimits: !!props.showWarningLimits,
             showZoneC: !!props.showZoneC,
@@ -186,11 +223,11 @@ define([
             showIcons: props.showIcons !== false,
             showBuildStamp: props.showBuildStamp !== false,
             stampText: qlikContext.stampText(context),
-            onPointClick: props.allowSelections === false ? null : function (index) {
-              var elemNumber = series.elemNumbers[index];
-              if (elemNumber === null || elemNumber === undefined || elemNumber < 0) { return; }
-              self.selectValues(0, [elemNumber], true);
-            }
+            view: zoomState.view,
+            onViewChange: function (view) { zoomState.view = view; },
+            interactive: interactive,
+            onPointClick: allowSelections ? function (index) { selectIndices([index], true); } : null,
+            onLassoSelect: allowSelections ? function (indices) { selectIndices(indices, false); } : null
           });
         })
         .catch(function (error) {

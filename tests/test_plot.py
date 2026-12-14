@@ -277,6 +277,7 @@ class TestPlotSpcChartAutoRebase:
         fig_yes, ax_yes = plot_spc_chart(
             rebase_data, chart_type="XmR",
             auto_rebase=True, improvement_direction="high", baseline=0,
+            rebase_method="legacy",
         )
         assert len(ax_yes.lines) > len(ax_no.lines)
 
@@ -291,13 +292,20 @@ class TestPlotSpcChartAutoRebase:
         fig, ax = plot_spc_chart(
             rebase_data, chart_type="XmR",
             auto_rebase=True, improvement_direction="high",
-            change_points=change_points, baseline=0,
+            change_points=change_points, baseline=0, rebase_method="legacy",
         )
         assert isinstance(fig, matplotlib.figure.Figure)
 
     def test_invalid_rebase_on_raises(self, xmr_data):
         with pytest.raises(ValueError, match="rebase_on"):
             plot_spc_chart(xmr_data, chart_type="XmR", rebase_on="sideways")
+
+    def test_stable_shift_draws_extended_limits_lighter(self):
+        values = [10.0, 12.0] * 10 + [10.0] + [30.0, 32.0] * 15
+        fig, ax = plot_spc_chart(
+            pd.DataFrame({"value": values}), chart_type="XmR", auto_rebase=True
+        )
+        assert any(line.get_alpha() == 0.4 for line in ax.lines)
 
     def test_invalid_baseline_raises(self, xmr_data):
         with pytest.raises(ValueError, match="baseline"):

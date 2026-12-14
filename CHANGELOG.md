@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Qlik visuals now match the NHS England MDC Excel tool**
+  (*SPC_SingleChartToolExcel* V6.0), checked point by point on live ED
+  Attendances data: the variation icon reflects the latest point only; a
+  point flagged by several rules is coloured by the trend first, then the
+  shift, two-in-three and a point outside the limits; a target no longer
+  changes a point's colour; two-in-three counts points beyond the limits and
+  treats a point on the centre line as below it; shift and trend runs restart
+  at each rebase; charts with no improvement direction show a purple variation
+  icon when the latest point is special cause. The Python package is
+  unchanged.
+- **Qlik auto-rebasing uses only the Stable Shift Algorithm**, with
+  *Baseline points* (default 15) as the first set of limits. The simple-shift
+  method and its *Rebase method* / *Rebase on* settings are removed: it worked
+  out each new centre line from all remaining data, so it rebased every 15
+  points in places.
+- **Qlik t chart** takes the number of events per date and plots the days
+  between consecutive events, instead of plotting the daily count.
+- **Qlik generated stamp** sits at the bottom right of the chart (on the
+  legend line), the summary table and the icon tile, and always shows the
+  time even when the user or app cannot be read.
+- **Qlik: XmR is now called the I chart** in the property panel, titles and
+  messages. A chart type expression may return `i`, `xmr` or a name ending in
+  "chart" (`I Chart`, `T chart`).
+- **Qlik: Show chart title** switch on the SPC chart and the icon tile.
+- **Shift and trend rules share one run length** (default 8). The trend rule
+  previously used 6 points. Python: `shift_points` on `detect_special_causes`
+  and `detect_run_chart_signals`. Qlik: *Points for a shift or trend*
+  (Fixed or Expression) replaces *Points required to confirm a shift* and also
+  sets the auto-rebase shift length; objects saved earlier keep their value.
+- **Qlik tooltips** on points, icons and summary-table cells are now an HTML
+  tooltip that appears immediately, replacing native `title` tooltips.
+- **Auto-rebasing now follows the Stable Shift Algorithm** (Woodcock,
+  O'Connor & Bell, BMJ Qual Saf 2025, doi:10.1136/bmjqs-2025-019263 — the R
+  package autospc) in the Python package, the Qlik extensions and the Looker
+  summary table. Limits are re-established only when a shift of 8+ points in
+  either direction lasts `period_min` points (default 21, 24 for monthly data)
+  without reverting, and are then fixed to that calculation period and
+  extended forwards, so earlier limits never change as data is added.
+  Extended limits are drawn lighter. The previous logic remains available in
+  Python as `method="legacy"`.
+  `rebase_control_limits` adds an `in_calculation_period` column and a
+  `rebase_log` in `result.attrs`.
+
+### Fixed
+- Qlik: rows whose time period is null (shown as `-`, e.g. the excluded
+  current week) are no longer plotted as the last point.
+- Qlik t chart: zone C (1σ) is calculated on the transformed scale.
+
 ### Added
 - **Qlik Sense custom visual set** (`qliksense_extensions/`) for Qlik Sense
   Enterprise on Windows (client-managed / on-premise, 2024 releases):

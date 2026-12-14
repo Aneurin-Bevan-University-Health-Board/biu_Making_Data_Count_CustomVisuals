@@ -64,8 +64,8 @@ fig.savefig("my_xmr_chart.png")
 ![XmR Chart](https://raw.githubusercontent.com/Aneurin-Bevan-University-Health-Board/biu_Making_Data_Count_CustomVisuals/main/docs/images/chart_xmr.png)
 
 Key features include date-axis auto-detection, logo placement, change-point
-annotations, auto-rebase on sustained improvement, MDC variation & assurance
-icons, and an MDC summary table.
+annotations, auto-rebasing with the Stable Shift Algorithm, MDC variation &
+assurance icons, and an MDC summary table.
 
 **Full documentation:** [`abspc/README.md`](abspc/README.md)
 
@@ -74,7 +74,7 @@ icons, and an MDC summary table.
 These are taken from the interactive test notebook (`tests/test_notebook.ipynb`),
 which walks through every chart type and feature.
 
-**Auto-Rebase** — detects sustained shifts and recalculates control limits per phase:
+**Auto-Rebase** — re-establishes control limits when the process shifts (Stable Shift Algorithm):
 
 ![Auto-Rebase](https://raw.githubusercontent.com/Aneurin-Bevan-University-Health-Board/biu_Making_Data_Count_CustomVisuals/main/docs/images/chart_auto_rebase.png)
 
@@ -122,8 +122,8 @@ Available visualizations:
 
 Each visualization is a self-contained JS file that can be uploaded to Looker
 via the **Visualization** admin panel. Features include NHS colour scheme,
-MDC variation & assurance icons with tooltips, optional auto-rephasing, and
-configurable improvement direction and targets.
+MDC variation & assurance icons with tooltips, optional auto-rephasing (Stable
+Shift Algorithm), and configurable improvement direction and targets.
 
 **Full documentation:** [`looker_core_visuals/README.md`](looker_core_visuals/README.md)
 
@@ -200,17 +200,51 @@ NHSRplotthedots):
 |------|------|-------------|
 | **1** | Astronomical point | Single value outside 3σ limits |
 | **2** | Shift | ≥ 8 consecutive points above or below the mean |
-| **3** | Trend | ≥ 6 consecutive points all rising or all falling |
+| **3** | Trend | ≥ 8 consecutive points all rising or all falling (same run length as the shift rule) |
 | **4** | Two-in-three | 2 of 3 consecutive points in the warning zone |
 
-**Auto-rebase trigger** — the **shift** rule (Rule 2) is also the auto-rebase
-trigger. A run of `min_phase_length` (default **8**) consecutive points on one
-side of the mean is treated as a sustained shift (the *NHS MDC shift rule*), at
-which point the control limits are recalculated from the start of that run
-forward. The `rebase_on` parameter selects which direction of shift counts
-(`"improvement"`, `"worsening"`, or `"any"`), and `baseline` (default **15**)
-sets how many points must accumulate within a phase before a rebase is
-permitted.
+### Re-establishing control limits — the Stable Shift Algorithm
+
+Auto-rebasing in every platform (Python, Qlik and Looker) follows the **Stable
+Shift Algorithm** (SSA) of Woodcock, O'Connor & Bell, as implemented in the R
+package [autospc](https://github.com/HorridTom/autospc):
+
+> Woodcock T, O'Connor I, Bell D. *Re-establishing control limits in
+> statistical process control analyses: the stable shift algorithm.* BMJ
+> Quality & Safety, published online 30 November 2025.
+> doi:[10.1136/bmjqs-2025-019263](https://dx.doi.org/10.1136/bmjqs-2025-019263)
+
+Limits are re-established only where **(A)** the process has shifted to a new
+level and **(B)** the shift lasts long enough to calculate new limits:
+
+1. The first limits are calculated from the first `period_min` points
+   (default **21**; **24** is recommended for monthly data) and extended
+   forwards.
+2. A run of **8** or more points on one side of the prevailing centre line —
+   in **either** direction — starting after the current calculation period
+   triggers *candidate* limits from the first `period_min` points of that run.
+3. The candidate is **rejected** if a run of 8+ back in the opposite direction
+   (against the candidate centre line) starts within the candidate period,
+   even if it only completes afterwards. The search moves to the next shift.
+4. If the candidate period ends in an unfinished opposite-direction run that
+   could still become such a reversion, the algorithm **waits for more data**.
+5. Otherwise the candidate is **accepted**. Its limits are fixed to its own
+   `period_min` points and extended forwards, so adding data never changes
+   earlier limits ("no regrets").
+
+Limits are drawn solid over the points they were calculated from and lighter
+where they are extended. A series shorter than `period_min` gets one set of
+limits from all its points. A missing point or a point exactly on the centre
+line ends a run.
+
+This implementation is written from the published description, not from the
+GPL-licensed autospc code. autospc's optional exclusion of extreme points
+(`max_exclusions`) and moving-range screening are not implemented; autospc's
+own default for `max_exclusions` is moving to 0.
+
+The earlier behaviour (recalculate from each 8-point shift to the end of the
+data, with `rebase_on` / `baseline`) is still available as
+`method="legacy"`.
 
 Points are coloured by the NHS MDC scheme:
 
@@ -244,9 +278,16 @@ Points are coloured by the NHS MDC scheme:
 | `value_col` | `"value"` | Column holding the measured values. |
 | `subgroup_col` | `"subgroup_size"` | Subgroup sizes (for `p` / `u`). |
 | `numerator_col` | `None` | Event-count column for `p` charts. |
-| `min_phase_length` | `8` | Consecutive points one side of the mean that constitute a shift (NHS MDC shift rule). |
-| **`rebase_on`** | **`"improvement"`** | Which shift direction triggers a rebase: `"improvement"`, `"worsening"`, or `"any"`. |
-| **`baseline`** | **`15`** | Minimum points that must accumulate within a phase before a rebase is permitted. |
+| **`method`** | **`"stable_shift"`** | `"stable_shift"` (Stable Shift Algorithm) or `"legacy"`. |
+| **`period_min`** | **`21`** | Stable shift: points per set of limits (24 for monthly data). |
+| `baseline_length` | `period_min` | Stable shift: points in the first calculation period. |
+| `shift_rule_threshold` | `8` | Stable shift: run length that counts as a shift. |
+| `min_phase_length` | `8` | Legacy: consecutive points one side of the mean that constitute a shift. |
+| `rebase_on` | `"improvement"` | Legacy: which shift direction triggers a rebase: `"improvement"`, `"worsening"`, or `"any"`. |
+| `baseline` | `15` | Legacy: minimum points that must accumulate within a phase before a rebase is permitted. |
+
+The result has `rebase_phase` and `in_calculation_period` columns; the stable
+shift decisions are listed in `result.attrs["rebase_log"]`.
 
 ### `plot_spc_chart(data, chart_type, ...)`
 
@@ -262,33 +303,37 @@ Accepts the same chart-type and rebasing options, plus presentation controls.
 | `title` | `None` | Chart title (defaults from `chart_type`). |
 | `improvement_direction` | `"high"` | `"high"` or `"low"`. |
 | `target` | `None` | Optional target value / assurance line. |
-| `auto_rebase` | `False` | Detect sustained shifts and recalculate limits per phase. |
-| **`rebase_on`** | **`"improvement"`** | Shift direction that triggers a rebase: `"improvement"`, `"worsening"`, or `"any"`. |
-| **`baseline`** | **`15`** | Minimum points per phase before a rebase is permitted. |
+| `auto_rebase` | `False` | Re-establish limits when the process shifts. |
+| **`rebase_method`** | **`"stable_shift"`** | `"stable_shift"` or `"legacy"`. |
+| **`period_min`** | **`21`** | Stable shift: points per set of limits. |
+| `rebase_on` | `"improvement"` | Legacy: shift direction that triggers a rebase. |
+| `baseline` | `15` | Legacy: minimum points per phase before a rebase is permitted. |
 | `show_target`, `shade_band`, `show_legend`, `show_icons`, `show_summary`, … | various | Presentation options (see the package docstrings). |
 
 Invalid values for `rebase_on` (not one of `improvement` / `worsening` /
-`any`) or a negative / non-integer `baseline` raise `ValueError`.
+`any`), a negative / non-integer `baseline`, an unknown `method` or a
+`period_min` below 2 raise `ValueError`.
 
-### Worked example — I chart with flexible rebasing
+### Worked example — I chart with the Stable Shift Algorithm
 
 ```python
+import numpy as np
 import pandas as pd
 from abspc import plot_spc_chart
 
-# 12 stable points, then a sustained downward shift
-data = pd.DataFrame({"value": [50, 52, 49, 51, 50, 53, 48, 52, 51, 49, 50, 52,
-                               30, 31, 29, 32, 30, 28, 31, 29, 30, 32, 29, 31]})
+# Two years of monthly data, then a sustained fall
+rng = np.random.default_rng(1)
+values = np.r_[rng.normal(50, 2, 24), rng.normal(30, 2, 30)]
+data = pd.DataFrame({"value": values})
 
 fig, ax = plot_spc_chart(
     data,
     chart_type="I",        # Individuals chart (alias of XmR)
-    auto_rebase=True,       # split into phases on a sustained shift
-    rebase_on="any",        # rebase on a shift in either direction
-    baseline=15,            # require 15 points before a phase may rebase
+    auto_rebase=True,       # Stable Shift Algorithm by default
+    period_min=24,          # 24 points per set of limits for monthly data
     improvement_direction="low",
 )
-ax.set_title("I Chart with auto-rebase (rebase_on='any')")
+ax.set_title("I Chart with auto-rebase (Stable Shift Algorithm)")
 fig.savefig("i_chart_rebase.png")
 ```
 
