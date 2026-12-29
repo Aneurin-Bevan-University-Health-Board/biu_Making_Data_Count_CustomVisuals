@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   bundle-lookml:
+    if: github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'qlik-v')
     runs-on: ubuntu-latest
     
     steps:

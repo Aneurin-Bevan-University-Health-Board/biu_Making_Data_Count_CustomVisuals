@@ -63,6 +63,19 @@ Each visual prints its version and build date in the bottom corner (switch it
 off with **Show extension build date**), so the build running in Qlik can be
 checked against the `.zip` that was imported.
 
+## Qlik releases
+
+First merge the Qlik changes and release workflows into `main`. Create a GitHub
+release targeting that commit with a tag matching the version in
+`package.json`, for example `qlik-v1.0.5`. When published, the Qlik release
+workflow runs the tests, builds all three extension ZIPs and attaches them and
+the icon guide to the release. The release page is ready to use after the
+workflow finishes.
+
+Tags beginning `qlik-v` do not publish Python packages to PyPI or TestPyPI.
+When creating a Qlik release, leave **Set as the latest release** unchecked so
+the Python project's latest release is not displaced.
+
 ## Data model
 
 | Extension | Dimensions | Measures |
@@ -198,8 +211,8 @@ behind the R package [autospc](https://github.com/HorridTom/autospc)):
 * the proposal is rejected if the data shifts back within that period, and
   held until more data arrives if the period ends part-way through a possible
   shift back;
-* accepted limits are fixed to the points they were calculated from and drawn
-  lighter where they are extended, so new data never changes earlier limits.
+* accepted limits are fixed to the points they were calculated from and carried
+  forward at full opacity, so new data never changes earlier limits.
 
 The default 15-point baseline differs from the paper's simulation, which used
 21 baseline points. The shift length is configurable and also applies to the
@@ -221,11 +234,16 @@ In analysis mode the SPC chart behaves like Qlik's native line chart:
   (the y axis refits to the points in view);
 * Shift + wheel (or a horizontal trackpad swipe) pans;
 * double-click or **Reset zoom** returns to the full series;
-* click-and-drag draws a lasso and selects the enclosed periods (when
-  *Allow selections* is on); a single click still toggles one period.
+* drag along the horizontal axis to select a range of displayed periods, or
+  click the axis to select the nearest period;
+* drag within the plot to lasso points; a single point click still toggles one
+  period. Selections require *Allow selections* to be on.
 
 Zoom is kept across resizes and resets when the data or selections change.
 Exports (PNG / PDF / snapshots) always show the full series.
+
+For a shareable explanation of the chart symbols, see the [icon guide image](icon-guide.png)
+or the [browser version](icon-guide.html).
 
 ### Making Data Count compliance badge
 

@@ -1,0 +1,47 @@
+name: Release Qlik extensions
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  qlik-release:
+    if: startsWith(github.event.release.tag_name, 'qlik-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check release version
+        working-directory: qliksense_extensions
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          node -e "const version = require('./package.json').version; if (process.env.RELEASE_TAG !== 'qlik-v' + version) { console.error('Tag must match qlik-v' + version); process.exit(1); }"
+
+      - name: Test Qlik extensions
+        working-directory: qliksense_extensions
+        run: npm test
+
+      - name: Build Qlik packages
+        working-directory: qliksense_extensions
+        run: npm run build
+
+      - name: Attach packages to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            qliksense_extensions/dist/abspc-spc-chart.zip \
+            qliksense_extensions/dist/abspc-summary-table.zip \
+            qliksense_extensions/dist/abspc-variation-icon.zip \
+            qliksense_extensions/icon-guide.png

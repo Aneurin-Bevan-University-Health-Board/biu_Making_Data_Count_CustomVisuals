@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Qlik SPC icon guide</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 18px; color: #231f20; background: #fff; font: 14px Arial, sans-serif; }
+    main { max-width: 1100px; margin: auto; }
+    h1 { font-size: 21px; margin: 0 0 18px; color: #003087; }
+    h2 { margin: 24px 0 0; padding: 12px 16px; background: #005eb8; color: #fff; font-size: 16px; }
+    table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+    th { color: #425563; text-align: left; font-size: 12px; }
+    td, th { border-bottom: 1px solid #e8edee; padding: 8px; vertical-align: middle; }
+    th:first-child { width: 70px; }
+    th:nth-child(2) { width: 22%; }
+    th:nth-child(3) { width: 35%; }
+    .icon { display: flex; gap: 4px; align-items: center; }
+    .name { font-weight: bold; }
+    .note { color: #425563; font-size: 12px; line-height: 1.4; }
+    @media (max-width: 650px) {
+      body { padding: 10px; }
+      table { table-layout: auto; font-size: 12px; }
+      td, th { padding: 6px 3px; }
+      th:first-child { width: 48px; }
+      th:nth-child(2), th:nth-child(3) { width: auto; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>How to read the Qlik SPC icons</h1>
+  <h2>Variation icons: what is the data doing?</h2>
+  <table>
+    <thead><tr><th>Icon</th><th>Icon name</th><th>What it means</th><th>What to do</th></tr></thead>
+    <tbody id="variation"></tbody>
+  </table>
+  <p class="note">The variation icon describes the latest point. The arrow shows the direction of the signal; colour shows whether that direction is better or worse.</p>
+  <h2>Assurance icons: will we meet the target?</h2>
+  <table>
+    <thead><tr><th>Icon</th><th>Icon name</th><th>What it means</th><th>What to do</th></tr></thead>
+    <tbody id="assurance"></tbody>
+  </table>
+  <p class="note">Assurance compares the target with the latest control limits and assumes the process stays as it is. Assurance is not available on a chart without an improvement direction.</p>
+</main>
+<script src="shared/spc-engine.js"></script>
+<script src="shared/build-info.js"></script>
+<script src="shared/spc-render.js"></script>
+<script>
+  const rows = {
+    variation: [
+      [['common_cause'], 'Common cause', 'The latest point shows no special-cause signal.', 'To improve, change the process.'],
+      [['improvement_high'], 'Improvement (high)', 'A special-cause signal upwards is better.', 'Find out what went well and sustain it.'],
+      [['improvement_low'], 'Improvement (low)', 'A special-cause signal downwards is better.', 'Find out what went well and sustain it.'],
+      [['concern_high'], 'Concern (high)', 'A special-cause signal upwards is worse.', 'Investigate the cause and act.'],
+      [['concern_low'], 'Concern (low)', 'A special-cause signal downwards is worse.', 'Investigate the cause and act.'],
+      [['neither_high', 'neither_low'], 'Change, no direction', 'A special-cause signal with no better direction set.', 'Understand the cause and plan around it.']
+    ],
+    assurance: [
+      [['pass'], 'Consistently pass', 'The target is at or beyond the limit on the favourable side.', 'Sustain the process; review whether the target is stretching.'],
+      [['hit_or_miss'], 'Hit or miss', 'The target lies between the control limits.', 'Change the process to make performance more reliable.'],
+      [['fail'], 'Consistently fail', 'The target is at or beyond the limit on the unfavourable side.', 'The process must change to meet the target.'],
+      [['no_target'], 'No target', 'No target is set, or assurance is unavailable.', 'Set a target where appropriate.']
+    ]
+  };
+  Object.keys(rows).forEach(function (kind) {
+    const body = document.getElementById(kind);
+    rows[kind].forEach(function (entry) {
+      const row = body.insertRow();
+      const icons = row.insertCell();
+      icons.className = 'icon';
+      entry[0].forEach(function (type) {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 34 34');
+        svg.setAttribute('width', '34');
+        svg.setAttribute('height', '34');
+        svg.appendChild(kind === 'variation' ? NhsMdcSpcRender.variationIcon(type, 34) : NhsMdcSpcRender.assuranceIcon(type, 34));
+        icons.appendChild(svg);
+      });
+      entry.slice(1).forEach(function (value, index) {
+        const cell = row.insertCell();
+        cell.textContent = value;
+        if (index === 0) { cell.className = 'name'; }
+      });
+    });
+  });
+</script>
+</body>
+</html>

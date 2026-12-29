@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Qlik SPC charts** draw centre and control limit lines at full strength,
+  including where limits are carried forward beyond their calculation period.
+- **Qlik SPC charts** support selecting displayed periods by clicking or
+  dragging across the horizontal axis. A matching icon guide is available in
+  `qliksense_extensions/icon-guide.html` and `icon-guide.png`.
 - **Qlik visuals now match the NHS England MDC Excel tool**
   (*SPC_SingleChartToolExcel* V6.0), checked point by point on live ED
   Attendances data: the variation icon reflects the latest point only; a
@@ -46,8 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   either direction lasts `period_min` points (default 21, 24 for monthly data)
   without reverting, and are then fixed to that calculation period and
   extended forwards, so earlier limits never change as data is added.
-  Extended limits are drawn lighter. The previous logic remains available in
-  Python as `method="legacy"`.
+  The Python visual draws extended limits lighter. The previous logic remains
+  available in Python as `method="legacy"`.
   `rebase_control_limits` adds an `in_calculation_period` column and a
   `rebase_log` in `result.attrs`.
 

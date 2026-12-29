@@ -439,32 +439,18 @@
     return d;
   }
 
-  // Opacity of limits extended beyond the points they were calculated from
-  var DISPLAY_PERIOD_OPACITY = 0.4;
-
-  function drawLimitSeries(group, xScale, yScale, series, colour, dash, width, calcPeriod) {
+  function drawLimitSeries(group, xScale, yScale, series, colour, dash, width) {
     if (!series) { return; }
-    var extended = calcPeriod && calcPeriod.some(function (inCalc) { return !inCalc; });
-    var parts = extended
-      ? [
-        { include: function (i) { return calcPeriod[i]; }, opacity: 1 },
-        { include: function (i) { return !calcPeriod[i]; }, opacity: DISPLAY_PERIOD_OPACITY }
-      ]
-      : [{ include: null, opacity: 1 }];
-
-    parts.forEach(function (part) {
-      var d = stepPath(xScale, yScale, series, part.include);
-      if (!d) { return; }
-      var path = svgEl('path', {
-        d: d,
-        fill: 'none',
-        stroke: colour,
-        'stroke-width': width || 1
-      });
-      if (dash) { path.setAttribute('stroke-dasharray', dash); }
-      if (part.opacity !== 1) { path.setAttribute('stroke-opacity', part.opacity); }
-      group.appendChild(path);
+    var d = stepPath(xScale, yScale, series, null);
+    if (!d) { return; }
+    var path = svgEl('path', {
+      d: d,
+      fill: 'none',
+      stroke: colour,
+      'stroke-width': width || 1
     });
+    if (dash) { path.setAttribute('stroke-dasharray', dash); }
+    group.appendChild(path);
   }
 
   // -------------------------------------------------------------------------
@@ -601,7 +587,15 @@
     if (typeof opts.onLassoSelect !== 'function') { return; }
 
     var lasso = null;
+    var axisDrag = null;
     var nextFrame = window.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); };
+
+    function discardAxisDrag() {
+      if (axisDrag && axisDrag.rect && axisDrag.rect.parentNode) {
+        axisDrag.rect.parentNode.removeChild(axisDrag.rect);
+      }
+      axisDrag = null;
+    }
 
     function discardLasso() {
       if (lasso && lasso.path && lasso.path.parentNode) {
@@ -622,6 +616,13 @@
       // getScreenCTM forces a layout, so resolve it once per drag
       var matrix = screenToSvg();
       var p = plotPoint(event, matrix);
+      if (p.x >= 0 && p.x <= plotWidth && p.y >= plotHeight &&
+          p.y <= plotHeight + frame.labelBand) {
+        axisDrag = { id: event.pointerId, matrix: matrix, start: p.x, end: p.x, rect: null };
+        if (svg.setPointerCapture) { svg.setPointerCapture(event.pointerId); }
+        event.preventDefault();
+        return;
+      }
       if (!p.inside) { return; }
       lasso = {
         id: event.pointerId, matrix: matrix, points: [[p.x, p.y]],
@@ -630,6 +631,20 @@
     });
 
     svg.addEventListener('pointermove', function (event) {
+      if (axisDrag && event.pointerId === axisDrag.id) {
+        axisDrag.end = clamp(plotPoint(event, axisDrag.matrix).x, 0, plotWidth);
+        if (!axisDrag.rect) {
+          axisDrag.rect = svgEl('rect', {
+            y: 0, height: plotHeight, fill: 'rgba(0,94,184,0.12)',
+            stroke: COLOURS.BLUE, 'stroke-width': 1, 'pointer-events': 'none'
+          });
+          frame.plot.appendChild(axisDrag.rect);
+        }
+        axisDrag.rect.setAttribute('x', Math.min(axisDrag.start, axisDrag.end));
+        axisDrag.rect.setAttribute('width', Math.abs(axisDrag.end - axisDrag.start));
+        event.preventDefault();
+        return;
+      }
       if (!lasso || event.pointerId !== lasso.id) { return; }
       var p = plotPoint(event, lasso.matrix);
       var x = clamp(p.x, 0, plotWidth);
@@ -658,6 +673,31 @@
     });
 
     svg.addEventListener('pointerup', function (event) {
+      if (axisDrag && event.pointerId === axisDrag.id) {
+        var start = axisDrag.start;
+        var end = clamp(plotPoint(event, axisDrag.matrix).x, 0, plotWidth);
+        discardAxisDrag();
+        var first = Math.min(start, end);
+        var last = Math.max(start, end);
+        var tolerance = plotWidth * 1e-7;
+        var indices = [];
+        for (var index = frame.lo; index <= frame.hi; index++) {
+          var pointX = frame.xScale(index);
+          if (pointX >= first - tolerance && pointX <= last + tolerance &&
+              pointX >= 0 && pointX <= plotWidth) {
+            indices.push(index);
+          }
+        }
+        if (!indices.length && Math.abs(end - start) < 6) {
+          var nearest = Math.round(frame.view.start + start / plotWidth * (frame.view.end - frame.view.start));
+          if (nearest >= 0 && nearest < n && frame.xScale(nearest) >= 0 && frame.xScale(nearest) <= plotWidth) {
+            indices.push(nearest);
+          }
+        }
+        if (indices.length) { opts.onLassoSelect(indices); }
+        event.preventDefault();
+        return;
+      }
       if (!lasso || event.pointerId !== lasso.id) { return; }
       var done = lasso;
       discardLasso();
@@ -687,7 +727,7 @@
       });
     });
 
-    svg.addEventListener('pointercancel', discardLasso);
+    svg.addEventListener('pointercancel', function () { discardAxisDrag(); discardLasso(); });
   }
 
   function legendItem(parent, x, y, colour, label, shape) {
@@ -835,6 +875,16 @@
       x1: 0, y1: 0, x2: 0, y2: plotHeight, stroke: '#768692', 'stroke-width': 1
     }));
 
+    if (opts.interactive !== false && typeof opts.onLassoSelect === 'function') {
+      var axisHitArea = svgEl('rect', {
+        x: 0, y: plotHeight, width: plotWidth, height: labelBand,
+        fill: 'transparent', class: 'nhs-mdc-axis-selection'
+      });
+      axisHitArea.style.cursor = 'crosshair';
+      axisHitArea.style.touchAction = 'none';
+      plot.appendChild(axisHitArea);
+    }
+
     // ---- x labels ---------------------------------------------------------
     var maxLabels = Math.max(Math.floor(plotWidth / 70), 2);
     var labelStep = Math.max(Math.ceil((hi - lo + 1) / maxLabels), 1);
@@ -848,6 +898,7 @@
         transform: 'rotate(-40 ' + xScale(li) + ' ' + (plotHeight + 16) + ')',
         'font-family': 'Arial, Helvetica, sans-serif', 'font-size': 10, fill: '#425563'
       });
+      tick.style.touchAction = 'none';
       tooltip(tick, label);
     }
 
@@ -866,21 +917,20 @@
     plot.appendChild(layer);
 
     // ---- limits -----------------------------------------------------------
-    var calcPeriod = analysis.calcPeriod;
     if (!isRun && opts.showControlLimits !== false) {
-      drawLimitSeries(layer, xScale, yScale, analysis.ucl, COLOURS.DARK_BLUE, '6,4', 1, calcPeriod);
-      drawLimitSeries(layer, xScale, yScale, analysis.lcl, COLOURS.DARK_BLUE, '6,4', 1, calcPeriod);
+      drawLimitSeries(layer, xScale, yScale, analysis.ucl, COLOURS.DARK_BLUE, '6,4', 1);
+      drawLimitSeries(layer, xScale, yScale, analysis.lcl, COLOURS.DARK_BLUE, '6,4', 1);
     }
     if (!isRun && opts.showWarningLimits) {
-      drawLimitSeries(layer, xScale, yScale, analysis.uwl, COLOURS.DARK_BLUE, '2,3', 1, calcPeriod);
-      drawLimitSeries(layer, xScale, yScale, analysis.lwl, COLOURS.DARK_BLUE, '2,3', 1, calcPeriod);
+      drawLimitSeries(layer, xScale, yScale, analysis.uwl, COLOURS.DARK_BLUE, '2,3', 1);
+      drawLimitSeries(layer, xScale, yScale, analysis.lwl, COLOURS.DARK_BLUE, '2,3', 1);
     }
     if (!isRun && opts.showZoneC) {
-      drawLimitSeries(layer, xScale, yScale, analysis.uzc, COLOURS.LIGHT_BLUE, '1,3', 1, calcPeriod);
-      drawLimitSeries(layer, xScale, yScale, analysis.lzc, COLOURS.LIGHT_BLUE, '1,3', 1, calcPeriod);
+      drawLimitSeries(layer, xScale, yScale, analysis.uzc, COLOURS.LIGHT_BLUE, '1,3', 1);
+      drawLimitSeries(layer, xScale, yScale, analysis.lzc, COLOURS.LIGHT_BLUE, '1,3', 1);
     }
     if (opts.showCentreLine !== false) {
-      drawLimitSeries(layer, xScale, yScale, analysis.mean, COLOURS.BLUE, null, 2, calcPeriod);
+      drawLimitSeries(layer, xScale, yScale, analysis.mean, COLOURS.BLUE, null, 2);
     }
     if (opts.showTargetLine !== false && analysis.target !== null) {
       if (Array.isArray(analysis.target)) {
@@ -1087,7 +1137,7 @@
     if (opts.interactive !== false) {
       attachInteractions(svg, element, analysis, opts, {
         n: n, view: view, zoomed: zoomed, lo: lo, hi: hi,
-        margin: margin, plotWidth: plotWidth, plotHeight: plotHeight,
+        margin: margin, plotWidth: plotWidth, plotHeight: plotHeight, labelBand: labelBand,
         xScale: xScale, yScale: yScale, plot: plot, interaction: interaction,
         pointNodes: pointNodes
       });

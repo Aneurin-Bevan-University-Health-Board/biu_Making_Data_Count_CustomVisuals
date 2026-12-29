@@ -90,8 +90,13 @@ no longer describe it, so they are reset (rebased):
   those 21 points.
 * Earlier limits never change when new data arrives.
 
-A dashed vertical line marks each reset, and lighter limit lines are carried
-forward from the last set of 21 points.
+A dashed vertical line marks each reset. The last calculated limits are
+carried forward at the same strength.
+
+## Selecting dates
+
+Click a date on the horizontal axis, or drag across the axis to select a range
+of displayed periods. You can also click a dot or draw around dots in the chart.
 
 ## Rare events (t-charts)
 

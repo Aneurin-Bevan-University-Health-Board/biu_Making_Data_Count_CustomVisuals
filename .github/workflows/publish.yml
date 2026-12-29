@@ -13,6 +13,7 @@ permissions:
 jobs:
   # ── Run tests before publishing ───────────────────────────────────────────
   test:
+    if: github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'qlik-v')
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -62,6 +63,7 @@ jobs:
   # ── Publish to TestPyPI (manual trigger or release) ──────────────────────
   publish-testpypi:
     needs: build
+    if: github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'qlik-v')
     runs-on: ubuntu-latest
     environment: testpypi      # requires a GitHub environment named "testpypi"
 
@@ -84,7 +86,7 @@ jobs:
   # ── Publish to PyPI (GitHub release only) ────────────────────────────────
   publish-pypi:
     needs: build
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && !startsWith(github.event.release.tag_name, 'qlik-v')
     runs-on: ubuntu-latest
     environment: pypi          # requires a GitHub environment named "pypi"
 
