@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "abspc"
-version = "1.1.0"
+version = "2.0.0"
 description = "SPC chart visuals using the NHS Making Data Count methodology — Python, Looker & Looker Studio"
 readme = "abspc/README.md"
 requires-python = ">=3.9"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Aneurin Bevan University Health Board" },
     { name = "Daniel Westwood", email = "daniel.westwood@wales.nhs.uk" },
@@ -18,7 +19,6 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Healthcare Industry",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",

@@ -201,11 +201,11 @@ NHSRplotthedots):
 | **1** | Astronomical point | Single value outside 3σ limits |
 | **2** | Shift | ≥ 8 consecutive points above or below the mean |
 | **3** | Trend | ≥ 8 consecutive points all rising or all falling (same run length as the shift rule) |
-| **4** | Two-in-three | 2 of 3 consecutive points in the warning zone |
+| **4** | Two-in-three | 2 of 3 points beyond warning limits, with all 3 on the same side of the centre line |
 
 ### Re-establishing control limits — the Stable Shift Algorithm
 
-Auto-rebasing in every platform (Python, Qlik and Looker) follows the **Stable
+Auto-rebasing in Python, Qlik and the Looker summary table follows the **Stable
 Shift Algorithm** (SSA) of Woodcock, O'Connor & Bell, as implemented in the R
 package [autospc](https://github.com/HorridTom/autospc):
 
@@ -217,9 +217,9 @@ package [autospc](https://github.com/HorridTom/autospc):
 Limits are re-established only where **(A)** the process has shifted to a new
 level and **(B)** the shift lasts long enough to calculate new limits:
 
-1. The first limits are calculated from the first `period_min` points
-   (default **21**; **24** is recommended for monthly data) and extended
-   forwards.
+1. In Python and Qlik, the first limits use the first `baseline` points
+   (default **15**) and are extended forwards. The Looker summary table uses
+   its configured first period.
 2. A run of **8** or more points on one side of the prevailing centre line —
    in **either** direction — starting after the current calculation period
    triggers *candidate* limits from the first `period_min` points of that run.
@@ -232,8 +232,7 @@ level and **(B)** the shift lasts long enough to calculate new limits:
    `period_min` points and extended forwards, so adding data never changes
    earlier limits ("no regrets").
 
-Limits are drawn solid over the points they were calculated from and lighter
-where they are extended. A series shorter than `period_min` gets one set of
+Python and Qlik draw extended limits at full strength. A series shorter than `period_min` gets one set of
 limits from all its points. A missing point or a point exactly on the centre
 line ends a run.
 
@@ -263,7 +262,7 @@ Points are coloured by the NHS MDC scheme:
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `data` | — | Input `DataFrame` containing at least `value_col`. |
-| `chart_type` | — | `"XmR"`, **`"i"` / `"I"`** (alias of XmR), `"p"`, `"u"`, `"c"`, `"t"`, `"g"`, `"run"` (case-insensitive). |
+| `chart_type` | — | `"I"` / `"XmR"`, `"p"`, `"p'"`, `"u"`, `"u'"`, `"c"`, `"t"`, `"g"`, `"run"` (case-insensitive). |
 | `value_col` | `"value"` | Column holding the measured values. |
 | `subgroup_col` | `"subgroup_size"` | Subgroup / denominator sizes (required for `p` / `u`). |
 | `numerator_col` | `None` | Event-count column for `p` charts when `value_col` is the denominator. |
@@ -280,11 +279,11 @@ Points are coloured by the NHS MDC scheme:
 | `numerator_col` | `None` | Event-count column for `p` charts. |
 | **`method`** | **`"stable_shift"`** | `"stable_shift"` (Stable Shift Algorithm) or `"legacy"`. |
 | **`period_min`** | **`21`** | Stable shift: points per set of limits (24 for monthly data). |
-| `baseline_length` | `period_min` | Stable shift: points in the first calculation period. |
+| `baseline_length` | `None` | Stable shift: optional override for the first calculation period. |
 | `shift_rule_threshold` | `8` | Stable shift: run length that counts as a shift. |
 | `min_phase_length` | `8` | Legacy: consecutive points one side of the mean that constitute a shift. |
 | `rebase_on` | `"improvement"` | Legacy: which shift direction triggers a rebase: `"improvement"`, `"worsening"`, or `"any"`. |
-| `baseline` | `15` | Legacy: minimum points that must accumulate within a phase before a rebase is permitted. |
+| `baseline` | `15` | Stable shift: first calculation period. Legacy: minimum initial points before rebasing. |
 
 The result has `rebase_phase` and `in_calculation_period` columns; the stable
 shift decisions are listed in `result.attrs["rebase_log"]`.
@@ -307,7 +306,9 @@ Accepts the same chart-type and rebasing options, plus presentation controls.
 | **`rebase_method`** | **`"stable_shift"`** | `"stable_shift"` or `"legacy"`. |
 | **`period_min`** | **`21`** | Stable shift: points per set of limits. |
 | `rebase_on` | `"improvement"` | Legacy: shift direction that triggers a rebase. |
-| `baseline` | `15` | Legacy: minimum points per phase before a rebase is permitted. |
+| `baseline` | `15` | Stable shift: first calculation period. Legacy: minimum initial points before rebasing. |
+| `shift_points` | `8` | Shared run length for shifts, trends and stable rebasing. |
+| `t_input` | `"intervals"` | Use `"counts"` to derive t-chart intervals from events per period. |
 | `show_target`, `shade_band`, `show_legend`, `show_icons`, `show_summary`, … | various | Presentation options (see the package docstrings). |
 
 Invalid values for `rebase_on` (not one of `improvement` / `worsening` /

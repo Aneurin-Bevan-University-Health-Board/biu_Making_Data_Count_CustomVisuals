@@ -9,12 +9,14 @@ import numpy as np
 import pandas as pd
 
 from abspc.spc import (
+    event_counts_to_intervals,
     calculate_control_limits,
     detect_special_causes,
     detect_run_chart_signals,
     rebase_control_limits,
     determine_point_colours,
     determine_variation_type,
+    determine_assurance_type,
     show_summary,
     _find_improvement_shift_start,
     COLOUR_COMMON_CAUSE,
@@ -26,6 +28,119 @@ from abspc.spc import (
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+def test_event_counts_to_intervals_matches_qlik():
+    data = pd.DataFrame({"date": pd.to_datetime(["2024-01-01", "2024-01-04", "2024-01-10"]),
+                         "value": [1, 2, 1]})
+    result = event_counts_to_intervals(data, period_col="date")
+    assert result["value"].tolist() == [3.0, 0.0, 6.0]
+    assert result["date"].tolist() == [data["date"].iloc[1], data["date"].iloc[1], data["date"].iloc[2]]
+    assert result.attrs["interval_unit"] == "days"
+
+
+def test_event_counts_to_intervals_uses_periods_for_text_and_validates():
+    data = pd.DataFrame({"period": ["A", "B", "C"], "value": [1, 0, 2]})
+    assert event_counts_to_intervals(data, period_col="period")["value"].tolist() == [2.0, 0.0]
+    with pytest.raises(ValueError, match="whole non-negative"):
+        event_counts_to_intervals(data.assign(value=[1, 0.5, 1]), period_col="period")
+    with pytest.raises(ValueError, match="at least two events"):
+        event_counts_to_intervals(data.assign(value=[1, 0, 0]), period_col="period")
+
+
+def test_zone_c_uses_transformed_t_chart_scale():
+    values = np.array([1.0, 8.0, 27.0, 64.0])
+    result = calculate_control_limits(pd.DataFrame({"value": values}), "t")
+    transformed = values ** (1 / 3.6)
+    mean = transformed.mean()
+    sigma = np.abs(np.diff(transformed)).mean() / 1.128
+    assert result["uzc"].iloc[0] == pytest.approx((mean + sigma) ** 3.6)
+    assert result["lzc"].iloc[0] == pytest.approx(max(mean - sigma, 0) ** 3.6)
+
+
+@pytest.mark.parametrize("chart_type,counts,size", [
+    ("p'", [120, 180, 130, 200, 140, 190, 125, 205], 1000),
+    ("u-prime", [20, 60, 25, 70, 30, 65, 22, 75], 500),
+])
+def test_laney_limits_match_qlik(chart_type, counts, size):
+    data = pd.DataFrame({"value": counts, "subgroup_size": [size] * len(counts)})
+    prime = calculate_control_limits(data, chart_type)
+    plain = calculate_control_limits(data, chart_type[0])
+    centre = plain["mean"].iloc[0]
+    sigma = (plain["ucl"].iloc[0] - centre) / 3
+    z_values = (prime["value"].to_numpy() - centre) / sigma
+    sigma_z = max(np.abs(np.diff(z_values)).mean() / 1.128, 1)
+    assert prime["ucl"].iloc[0] == pytest.approx(centre + 3 * sigma * sigma_z)
+    assert prime["ucl"].iloc[0] > plain["ucl"].iloc[0]
+    assert (prime["lcl"] >= 0).all()
+
+
+def test_p_chart_zero_one_integers_are_proportions():
+    data = pd.DataFrame({"value": [0, 1, 0, 1], "subgroup_size": [10] * 4})
+    result = calculate_control_limits(data, "p")
+    assert result["value"].tolist() == [0, 1, 0, 1]
+    assert result["mean"].iloc[0] == 0.5
+
+
+def test_single_point_i_chart_has_zero_moving_range():
+    result = calculate_control_limits(pd.DataFrame({"value": [5]}), "i")
+    assert result["ucl"].iloc[0] == result["lcl"].iloc[0] == 5
+
+
+def test_python_rules_match_qlik_reference_series():
+    values = [10, 12] * 8 + [22, 21, 20, 19, 18, 17, 16, 15]
+    flags = detect_special_causes(calculate_control_limits(pd.DataFrame({"value": values}), "i"))
+    assert flags["mean"].iloc[0] == pytest.approx(13.5)
+    assert flags["ucl"].iloc[0] == pytest.approx(18.934782608695652)
+    assert np.flatnonzero(flags["rule1"]).tolist() == [16, 17, 18, 19]
+    assert np.flatnonzero(flags["rule2"]).tolist() == list(range(24))
+    assert np.flatnonzero(flags["rule3"]).tolist() == list(range(16, 24))
+    assert np.flatnonzero(flags["rule4"]).tolist() == list(range(16, 21))
+    assert determine_point_colours(flags, target=20) == [COLOUR_CONCERN] * 24
+    assert determine_variation_type(flags) == "concern_low"
+    assert determine_assurance_type(flags, 20) == "fail"
+
+
+def test_rebased_laney_limits_keep_calculation_period_sigma():
+    data = pd.DataFrame({"value": [120, 180, 130, 200, 140, 190, 125, 205] * 5,
+                         "subgroup_size": [1000] * 40})
+    rebased = rebase_control_limits(data, "pprime", baseline_length=8, period_min=10)
+    baseline = calculate_control_limits(data.iloc[:8], "pprime")
+    assert rebased["ucl"].iloc[8] == pytest.approx(baseline["ucl"].iloc[0])
+
+
+def test_assurance_uses_latest_target_and_no_direction():
+    result = pd.DataFrame({"ucl": [10, 10], "lcl": [2, 2]})
+    assert determine_assurance_type(result, [20, 1], "high") == "pass"
+    assert determine_assurance_type(result, pd.Series([1, 20], index=[10, 20]), "high") == "fail"
+    assert determine_assurance_type(result, [20, 1], None) == "no_target"
+
+
+def test_run_summary_uses_latest_signal_and_trend_direction():
+    data = pd.DataFrame({"value": [10, 11, 12, 13, 14, 15, 16, 17, 10]})
+    summary = show_summary(data, chart_type="run")
+    assert summary["variation"] == "Common-cause variation"
+
+
+def test_t_chart_counts_summary_uses_intervals():
+    data = pd.DataFrame({"date": pd.to_datetime(["2024-01-01", "2024-01-04", "2024-01-10"]),
+                         "value": [1, 2, 1]})
+    summary = show_summary(data, chart_type="t", x_col="date", t_input="counts")
+    assert summary["data_points"] == 3
+
+
+def test_summary_reports_assumed_denominator():
+    summary = show_summary(pd.DataFrame({"value": [10, 12, 8, 11]}), chart_type="p")
+    assert summary["assumed_denominator"] == 100
+
+
+def test_summary_uses_latest_rebased_limits():
+    values = [10.0, 12.0] * 8 + [30.0, 32.0] * 15
+    data = pd.DataFrame({"value": values})
+    result = rebase_control_limits(data, "i")
+    summary = show_summary(data, "i", auto_rebase=True)
+    assert summary["mean"] == pytest.approx(result["mean"].iloc[-1])
+    assert summary["ucl"] == pytest.approx(result["ucl"].iloc[-1])
 
 
 @pytest.fixture
@@ -322,6 +437,27 @@ class TestCalculateControlLimitsErrors:
 
 
 class TestDetectSpecialCauses:
+    def test_runs_restart_at_rebase(self):
+        values = list(range(1, 9))
+        result = pd.DataFrame({"value": values, "mean": [0] * 8,
+                               "ucl": [20] * 8, "lcl": [-20] * 8,
+                               "rebase_phase": [0] * 4 + [1] * 4})
+        flags = detect_special_causes(result)
+        assert not flags["rule2"].any()
+        assert not flags["rule3"].any()
+
+    def test_rule4_includes_outside_limits_and_centre_counts_below(self):
+        result = pd.DataFrame({"value": [-4, 0, -3], "mean": [0] * 3,
+                               "ucl": [3] * 3, "lcl": [-3] * 3,
+                               "uwl": [2] * 3, "lwl": [-2] * 3})
+        flags = detect_special_causes(result)
+        assert flags["rule4"].tolist() == [True, False, True]
+
+    def test_variation_uses_latest_point_only(self):
+        result = pd.DataFrame({"value": [5, 0], "mean": [0, 0],
+                               "special_cause": [True, False]})
+        assert determine_variation_type(result) == "common_cause"
+
     def test_adds_rule_columns(self, xmr_data):
         result = calculate_control_limits(xmr_data, chart_type="XmR")
         flags = detect_special_causes(result)
@@ -561,6 +697,29 @@ class TestRebaseControlLimits:
 
 
 class TestDeterminePointColours:
+    def test_trend_outranks_limits_and_target(self):
+        result = pd.DataFrame({"value": [12, 11, 10], "mean": [5] * 3,
+                               "ucl": [9] * 3, "lcl": [0] * 3})
+        flags = detect_special_causes(result, shift_points=3)
+        assert determine_point_colours(flags, target=8) == [COLOUR_CONCERN] * 3
+        assert determine_variation_type(flags) == "concern_low"
+
+    def test_turning_point_is_improvement_in_both_directions(self):
+        result = pd.DataFrame({"value": [1, 2, 3, 2, 1], "mean": [0] * 5,
+                               "ucl": [10] * 5, "lcl": [-10] * 5})
+        flags = detect_special_causes(result, shift_points=3)
+        for direction in ("high", "low"):
+            assert determine_point_colours(flags, improvement_direction=direction)[2] == COLOUR_IMPROVEMENT
+            latest = flags.iloc[:3].copy()
+            assert determine_variation_type(latest, improvement_direction=direction) == "improvement_" + direction
+
+    def test_plain_chart_uses_neutral_colours(self):
+        result = pd.DataFrame({"value": [0, 5], "mean": [0, 0],
+                               "ucl": [3, 3], "lcl": [-3, -3]})
+        flags = detect_special_causes(result)
+        assert determine_point_colours(flags, improvement_direction=None) == ["#A2ADB5", "#6424E2"]
+        assert determine_variation_type(flags, improvement_direction=None) == "neither_high"
+
     def test_returns_list_of_correct_length(self, xmr_data):
         result = calculate_control_limits(xmr_data, chart_type="XmR")
         flags = detect_special_causes(result)
@@ -902,6 +1061,12 @@ def _stable(n):
 
 
 class TestStableShift:
+    def test_default_baseline_matches_qlik(self):
+        values = _stable(15) + [30.0, 32.0] * 15
+        result = rebase_control_limits(pd.DataFrame({"value": values}), chart_type="XmR")
+        assert result["mean"].iloc[0] == pytest.approx(np.mean(values[:15]))
+        assert result["rebase_phase"].iloc[15] == 1
+
     def test_is_default_method(self):
         values = _stable(21) + [30.0, 32.0] * 15
         df = pd.DataFrame({"value": values})
@@ -911,7 +1076,7 @@ class TestStableShift:
 
     def test_sustained_shift_is_accepted(self):
         values = _stable(21) + [30.0, 32.0] * 15
-        result = rebase_control_limits(pd.DataFrame({"value": values}), chart_type="XmR")
+        result = rebase_control_limits(pd.DataFrame({"value": values}), chart_type="XmR", baseline_length=21)
         phases = result["rebase_phase"].to_numpy()
         assert (phases[:21] == 0).all()
         assert (phases[21:] == 1).all()
@@ -920,7 +1085,7 @@ class TestStableShift:
 
     def test_limits_fixed_to_calculation_period(self):
         values = _stable(21) + [30.0, 32.0] * 15
-        result = rebase_control_limits(pd.DataFrame({"value": values}), chart_type="XmR")
+        result = rebase_control_limits(pd.DataFrame({"value": values}), chart_type="XmR", baseline_length=21)
         in_calc = result["in_calculation_period"].to_numpy()
         assert in_calc[:21].all()
         assert in_calc[21:42].all()
@@ -974,7 +1139,7 @@ class TestStableShift:
     def test_period_min_controls_first_period(self):
         values = _stable(24) + [30.0, 32.0] * 15
         result = rebase_control_limits(
-            pd.DataFrame({"value": values}), chart_type="XmR", period_min=24
+            pd.DataFrame({"value": values}), chart_type="XmR", period_min=24, baseline_length=24
         )
         assert result["in_calculation_period"].iloc[:24].all()
         assert result["rebase_phase"].iloc[24] == 1

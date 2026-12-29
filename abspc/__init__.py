@@ -24,6 +24,7 @@ Quick start
 """
 
 from .spc import (
+    event_counts_to_intervals,
     calculate_control_limits,
     detect_special_causes,
     detect_run_chart_signals,
@@ -38,6 +39,7 @@ from .plot import plot_spc_chart, plot_run_chart, plot_mdc_summary_table
 from .utils import validate_data, add_logo, add_annotation
 
 __all__ = [
+    "event_counts_to_intervals",
     "calculate_control_limits",
     "detect_special_causes",
     "detect_run_chart_signals",
@@ -55,4 +57,4 @@ __all__ = [
     "SPC_MIN_DATA_POINTS",
 ]
 
-__version__ = "1.1.0"
+__version__ = "2.0.0"

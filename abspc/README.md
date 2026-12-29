@@ -268,8 +268,7 @@ fig, ax = plot_spc_chart(
 )
 ```
 
-Extended limits are drawn lighter than the limits over their own calculation
-period.
+Extended limits are drawn at full strength, as in the Qlik chart.
 
 ![Auto-Rebase](https://raw.githubusercontent.com/Aneurin-Bevan-University-Health-Board/biu_Making_Data_Count_CustomVisuals/main/docs/images/chart_auto_rebase.png)
 
@@ -283,15 +282,29 @@ print(result[["value", "mean", "ucl", "lcl", "rebase_phase", "in_calculation_per
 print("\n".join(result.attrs["rebase_log"]))   # why each shift was accepted / rejected
 ```
 
-* **`period_min`** — points used to calculate each set of limits (default
-  `21`); `baseline_length` overrides the first period only.
+* **`baseline`** — first calculation period (default `15`);
+    `baseline_length` can override it for `rebase_control_limits`.
+* **`period_min`** — points used for each later set of limits (default `21`).
 * **`shift_rule_threshold`** — run length that counts as a shift (default `8`).
 * **`method="legacy"`** — the earlier behaviour: limits recalculated from each
   `min_phase_length`-point shift to the end of the data, with `rebase_on`
   (`"improvement"` / `"worsening"` / `"any"`) and `baseline` (default `15`).
   Pass `rebase_method="legacy"` to `plot_spc_chart`.
 
-> Auto-rebase is supported for XmR / I, p, u, c, t and g charts (not run charts).
+> Auto-rebase is supported for I, p, p′, u, u′, c, t and g charts (not run charts).
+
+### t charts from event counts
+
+Existing Python t-chart inputs are intervals. To use Qlik-style event counts
+per period, pass `t_input="counts"` and identify the date column:
+
+```python
+fig, ax = plot_spc_chart(data, chart_type="t", x_col="date", t_input="counts")
+```
+
+The first event has no interval; events on the same date are zero days apart.
+Use `event_counts_to_intervals(data, period_col="date")` for the conversion
+without plotting. Non-date labels use row positions as periods.
 
 ---
 
@@ -376,7 +389,11 @@ Four NHS MDC rules (aligned with NHSRplotthedots):
 | **1** | Astronomical point | Single value outside 3σ limits |
 | **2** | Shift | ≥ 8 consecutive points above or below the mean |
 | **3** | Trend | ≥ 8 consecutive points all rising or all falling (`shift_points`, shared with rule 2) |
-| **4** | Two-in-three | 2 of 3 consecutive points in the warning zone |
+| **4** | Two-in-three | 2 of 3 points beyond the warning limits, with all 3 on the same side of the centre line |
+
+Trends take precedence when colouring points. Targets never change point
+colours, and the variation icon reflects the latest point only. Pass
+`improvement_direction=None` for a neutral plain SPC chart.
 
 Use the detection functions directly:
 
@@ -397,7 +414,7 @@ print(flags[["value", "mean", "ucl", "lcl", "rule1", "rule2", "rule3", "rule4", 
 ```python
 fig, ax = plot_spc_chart(
     data,
-    chart_type,                     # "XmR" | "I" | "p" | "u" | "c" | "run"
+    chart_type,                     # "I" | "p" | "p'" | "u" | "u'" | "c" | "t" | "g" | "run"
     value_col="value",
     subgroup_col="subgroup_size",
     numerator_col=None,
@@ -417,7 +434,7 @@ fig, ax = plot_spc_chart(
     change_points=None,
     auto_rebase=False,
     rebase_on="improvement",        # legacy method only
-    baseline=15,                    # legacy method only
+    baseline=15,                    # stable-shift first period / legacy guard
     rebase_method="stable_shift",   # "stable_shift" | "legacy"
     period_min=21,                  # stable shift: points per set of limits
     date_format=None,
@@ -425,21 +442,25 @@ fig, ax = plot_spc_chart(
     logo_zoom=0.07,
     show_icons=False,
     icon_zoom=0.06,
+    shift_points=8,
+    t_input="intervals",            # or "counts" for events per period
+    show_warning_limits=False,
+    show_zone_c=False,
 )
 ```
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `data` | `pd.DataFrame` | *(required)* | Input DataFrame with at least the `value_col` column. |
-| `chart_type` | `str` | *(required)* | `"XmR"`, `"i"` / `"I"` (alias of XmR), `"p"`, `"u"`, `"c"`, or `"run"` (case-insensitive). |
+| `chart_type` | `str` | *(required)* | `"I"` / `"XmR"`, `"p"`, `"p'"`, `"u"`, `"u'"`, `"c"`, `"t"`, `"g"`, or `"run"`. |
 | `value_col` | `str` | `"value"` | Column containing the measured values. |
-| `subgroup_col` | `str \| None` | `"subgroup_size"` | Column with subgroup sizes. Required for `"p"` and `"u"`. |
+| `subgroup_col` | `str \| None` | `"subgroup_size"` | Denominator column. Missing denominators default to 100 for p charts or 1 for u charts, with a warning. |
 | `numerator_col` | `str \| None` | `None` | For `"p"` charts: column with event counts when `value_col` holds the denominator. |
 | `x_col` | `str \| None` | `None` | Column for the x-axis. Auto-detects `DatetimeIndex` if `None`. |
 | `title` | `str \| None` | `None` | Chart title. Auto-generated if omitted. |
 | `xlabel` | `str` | `"Observation"` | X-axis label. |
 | `ylabel` | `str` | `"Value"` | Y-axis label. |
-| `improvement_direction` | `str` | `"high"` | `"high"` or `"low"`. Controls point colouring. |
+| `improvement_direction` | `str \| None` | `"high"` | `"high"` or `"low"`; `None` displays neutral SPC colours. |
 | `target` | `float \| None` | `None` | Optional target value for the target line and assurance calculation. |
 | `show_target` | `bool` | `False` | Draw a dashed target line at `target`. |
 | `shade_band` | `bool` | `False` | Fill between UCL and LCL with a translucent band. |
@@ -451,7 +472,7 @@ fig, ax = plot_spc_chart(
 | `change_points` | `list[dict] \| None` | `None` | Vertical annotation lines. Each dict needs `"x"` and `"label"`. |
 | `auto_rebase` | `bool` | `False` | Re-establish limits when the process shifts. |
 | `rebase_on` | `str` | `"improvement"` | Legacy only: shift direction that triggers a rebase: `"improvement"`, `"worsening"`, or `"any"`. |
-| `baseline` | `int` | `15` | Legacy only: minimum points per phase before a rebase is permitted. |
+| `baseline` | `int` | `15` | Stable shift: first calculation period. Legacy: minimum initial points before rebasing. |
 | `rebase_method` | `str` | `"stable_shift"` | `"stable_shift"` (Stable Shift Algorithm) or `"legacy"`. |
 | `period_min` | `int` | `21` | Stable shift: points per set of limits (24 for monthly data). |
 | `date_format` | `str \| None` | `None` | `strftime`-style format for datetime x-axis. |
@@ -459,6 +480,9 @@ fig, ax = plot_spc_chart(
 | `logo_zoom` | `float` | `0.07` | Logo height as fraction of figure height. |
 | `show_icons` | `bool` | `False` | Display MDC variation & assurance icons. |
 | `icon_zoom` | `float` | `0.06` | Icon height as fraction of figure height. |
+| `shift_points` | `int` | `8` | Shared run length for shifts, trends and stable rebasing. |
+| `t_input` | `str` | `"intervals"` | Use `"counts"` to derive t-chart intervals from event counts per period. |
+| `show_warning_limits`, `show_zone_c` | `bool` | `False` | Show 2σ warning limits or 1σ zone-C boundaries. |
 
 **Returns:** `(fig, ax)` — `matplotlib.figure.Figure` and `matplotlib.axes.Axes`.
 

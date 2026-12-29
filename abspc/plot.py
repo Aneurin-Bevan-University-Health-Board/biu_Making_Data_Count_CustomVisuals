@@ -24,6 +24,9 @@ import numpy as np
 import pandas as pd
 
 from .spc import (
+    _assume_denominator,
+    _normalise_chart_type,
+    event_counts_to_intervals,
     calculate_control_limits,
     detect_special_causes,
     detect_run_chart_signals,
@@ -39,10 +42,13 @@ from .spc import (
     NHS_WARM_YELLOW,
     NHS_LIGHT_BLUE,
     NHS_PALE_GREY,
+    NHS_PURPLE,
+    NHS_LIGHT_GREY,
     COLOUR_COMMON_CAUSE,
     COLOUR_IMPROVEMENT,
     COLOUR_CONCERN,
     SPC_MIN_DATA_POINTS,
+    DEFAULT_SHIFT_POINTS,
 )
 from .utils import add_target_line, add_nhs_logo, add_logo, add_shading, add_change_line, add_annotation
 
@@ -145,6 +151,20 @@ def _extract_x(result: pd.DataFrame, x_col: str | None) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
+def _neutral_variation_icon(variation_type: str, size: float):
+    from matplotlib.offsetbox import DrawingArea
+
+    icon = DrawingArea(size, size, 0, 0)
+    icon.add_artist(mpatches.Circle((size / 2, size / 2), size * 0.46,
+                                    facecolor="white", edgecolor=NHS_PURPLE, linewidth=1.5))
+    start, end = (0.25, 0.75) if variation_type == "neither_high" else (0.75, 0.25)
+    icon.add_artist(mpatches.FancyArrowPatch(
+        (size / 2, size * start), (size / 2, size * end),
+        arrowstyle="->", mutation_scale=size * 0.4, linewidth=1.5, color=NHS_PURPLE,
+    ))
+    return icon
+
+
 def _add_mdc_icons(
     fig: matplotlib.figure.Figure,
     ax: matplotlib.axes.Axes,
@@ -179,34 +199,35 @@ def _add_mdc_icons(
     fig_h = fig.get_size_inches()[1] * fig.dpi
     target_h = icon_zoom * fig_h
 
-    icons_to_draw: list[tuple[str, dict]] = [
-        (variation_type, _VARIATION_ICON_MAP),
-        (assurance_type, _ASSURANCE_ICON_MAP),
-    ]
+    icons_to_draw: list[tuple[str, dict]] = [(variation_type, _VARIATION_ICON_MAP)]
     if improvement_direction is not None:
+        icons_to_draw.append((assurance_type, _ASSURANCE_ICON_MAP))
         icons_to_draw.append(
             (improvement_direction, _IMPROVEMENT_DIR_ICON_MAP),
         )
 
     x_offset = 0.0  # running x position in axes-fraction units
     for icon_type, icon_map in icons_to_draw:
-        icon_path = icon_map.get(icon_type)
-        if icon_path is None or not icon_path.exists():
-            continue
-
-        img = mpimg.imread(str(icon_path))
-        img_h = img.shape[0]
-        img_w = img.shape[1]
-        zoom = target_h / img_h if img_h > 0 else 0.1
+        if icon_type in {"neither_high", "neither_low"}:
+            imagebox = _neutral_variation_icon(icon_type, target_h * 72 / fig.dpi)
+            img_w = target_h
+            zoom = 1
+        else:
+            icon_path = icon_map.get(icon_type)
+            if icon_path is None or not icon_path.exists():
+                continue
+            img = mpimg.imread(str(icon_path))
+            img_h = img.shape[0]
+            img_w = img.shape[1]
+            zoom = target_h / img_h if img_h > 0 else 0.1
+            imagebox = OffsetImage(img, zoom=zoom)
+            imagebox.image.axes = ax
 
         # Width of this icon in axes-fraction units
         ax_bbox = ax.get_position()
         fig_w = fig.get_size_inches()[0] * fig.dpi
         ax_w_px = ax_bbox.width * fig_w
         icon_w_frac = (img_w * zoom) / ax_w_px if ax_w_px > 0 else 0.1
-
-        imagebox = OffsetImage(img, zoom=zoom)
-        imagebox.image.axes = ax
 
         ab = AnnotationBbox(
             imagebox,
@@ -339,10 +360,12 @@ def _render_summary_figure(
 # ---------------------------------------------------------------------------
 
 _CHART_TYPE_LABELS: dict[str, str] = {
-    "xmr": "XmR Chart",
+    "xmr": "I Chart (Individuals)",
     "i": "I Chart (Individuals)",
     "p": "p Chart (Proportion)",
+    "pprime": "p' Chart (Laney)",
     "u": "u Chart (Counts per Unit)",
+    "uprime": "u' Chart (Laney)",
     "c": "c Chart (Counts)",
     "t": "t Chart (Time Between Rare Events)",
     "g": "g Chart (Opportunities Between Rare Events)",
@@ -360,7 +383,7 @@ def plot_spc_chart(
     title: str | None = None,
     xlabel: str = "Observation",
     ylabel: str = "Value",
-    improvement_direction: str = "high",
+    improvement_direction: str | None = "high",
     target: float | None = None,
     show_target: bool = False,
     shade_band: bool = False,
@@ -382,6 +405,10 @@ def plot_spc_chart(
     show_icons: bool = False,
     icon_zoom: float = 0.06,
     show_summary: bool = False,
+    shift_points: int = DEFAULT_SHIFT_POINTS,
+    t_input: str = "intervals",
+    show_warning_limits: bool = False,
+    show_zone_c: bool = False,
 ) -> tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]:
     """Create an NHS MDC SPC or run chart.
 
@@ -421,7 +448,8 @@ def plot_spc_chart(
         ``"high"`` (default) or ``"low"`` – whether higher values represent
         improvement.
     target : float or None, optional
-        Optional target value.  Also controls improvement colouring when set.
+        Optional target value for the target line and assurance. It does not
+        affect point colouring.
     show_target : bool, optional
         Draw a dashed target line when ``True`` (requires *target* to be set).
     shade_band : bool, optional
@@ -472,8 +500,8 @@ def plot_spc_chart(
     auto_rebase : bool, optional
         When ``True``, re-establish the mean and control limits when the
         process shifts (see *rebase_method*).  A dashed vertical line is
-        drawn at each phase boundary, and limits extended beyond the points
-        they were calculated from are drawn lighter.  Default ``False``.
+        drawn at each phase boundary. Limits remain at full strength.
+        Default ``False``.
         Not supported for ``chart_type="run"``; pass ``"run"`` data to
         :func:`plot_run_chart` instead.
     rebase_on : str, optional
@@ -483,8 +511,8 @@ def plot_spc_chart(
         (shifts away from *improvement_direction*), or ``"any"`` (a sustained
         run on either side of the mean).
     baseline : int, optional
-        Legacy method only.  Minimum number of points that must accumulate
-        within a phase before an auto-rebase is permitted (default ``15``).
+        Stable-shift first calculation period, or minimum initial points
+        before a legacy rebase (default ``15``).
     rebase_method : str, optional
         ``"stable_shift"`` (default, the Stable Shift Algorithm used by the
         *autospc* R package) or ``"legacy"``.  See
@@ -511,13 +539,32 @@ def plot_spc_chart(
         a *target* to be set; otherwise the empty/no-target icon is shown.
     icon_zoom : float, optional
         Icon height as a fraction of the figure height (default ``0.06``).
+    shift_points : int, optional
+        Shared run length for shifts, trends and stable rebasing (default 8).
+    t_input : {"intervals", "counts"}, optional
+        For t charts, use existing intervals (default) or convert event counts
+        per period into intervals like the Qlik chart.
+    show_warning_limits, show_zone_c : bool, optional
+        Draw the 2-sigma warning or 1-sigma zone-C lines (default ``False``).
 
     Returns
     -------
     fig : matplotlib.figure.Figure
     ax  : matplotlib.axes.Axes
     """
-    chart_type_key = chart_type.strip().lower()
+    chart_type_key = _normalise_chart_type(chart_type)
+    if t_input not in {"intervals", "counts"}:
+        raise ValueError("t_input must be 'intervals' or 'counts'")
+    if chart_type_key == "t" and t_input == "counts":
+        data = event_counts_to_intervals(data, value_col=value_col, period_col=x_col)
+        unit = data.attrs["interval_unit"]
+        if title is None:
+            title = unit.capitalize() + " between events (t chart)"
+        if ylabel == "Value":
+            ylabel = unit.capitalize() + " between events"
+    data, subgroup_col, assumed_denominator = _assume_denominator(
+        data, chart_type_key, subgroup_col, numerator_col
+    )
 
     if rebase_on not in {"improvement", "worsening", "any"}:
         raise ValueError(
@@ -531,6 +578,8 @@ def plot_spc_chart(
 
     # Delegate run charts to the dedicated function
     if chart_type_key == "run":
+        if auto_rebase:
+            raise ValueError("Auto-rebasing is not supported for run charts.")
         return plot_run_chart(
             data,
             value_col=value_col,
@@ -552,6 +601,7 @@ def plot_spc_chart(
             logo_zoom=logo_zoom,
             show_icons=show_icons,
             icon_zoom=icon_zoom,
+            shift_points=shift_points,
         )
 
     # --- Calculate limits ---------------------------------------------------
@@ -567,6 +617,7 @@ def plot_spc_chart(
             baseline=baseline,
             method=rebase_method,
             period_min=period_min,
+            shift_rule_threshold=shift_points,
         )
     else:
         result = calculate_control_limits(
@@ -577,7 +628,7 @@ def plot_spc_chart(
             numerator_col=numerator_col,
         )
 
-    result = detect_special_causes(result, value_col=value_col)
+    result = detect_special_causes(result, value_col=value_col, shift_points=shift_points)
     colours = determine_point_colours(
         result,
         value_col=value_col,
@@ -604,35 +655,22 @@ def plot_spc_chart(
         add_shading(ax, x, lcl, ucl, color=shade_color, alpha=0.12)
 
     # --- Control limit lines ------------------------------------------------
-    # Limits extended beyond their calculation period (stable shift) are lighter
-    in_calc = (
-        result["in_calculation_period"].to_numpy(dtype=bool)
-        if "in_calculation_period" in result.columns
-        else np.ones(len(result), dtype=bool)
-    )
-    if in_calc.all():
-        calc_ucl, calc_lcl, calc_mean = ucl, lcl, mean
-    else:
-        # Display segments start from the last calculation point so lines join up
-        display = ~in_calc
-        display[:-1] |= in_calc[:-1] & ~in_calc[1:]
-        calc_ucl, calc_lcl, calc_mean = (
-            np.where(in_calc, s, np.nan) for s in (ucl, lcl, mean)
-        )
-        ax.plot(x, np.where(display, ucl, np.nan), color=NHS_DARK_BLUE,
-                linewidth=1.2, linestyle="--", alpha=0.4, zorder=3)
-        ax.plot(x, np.where(display, lcl, np.nan), color=NHS_DARK_BLUE,
-                linewidth=1.2, linestyle="--", alpha=0.4, zorder=3)
-        ax.plot(x, np.where(display, mean, np.nan), color=NHS_BLUE,
-                linewidth=1.8, linestyle="-", alpha=0.4, zorder=3)
-
-    ax.plot(x, calc_ucl, color=NHS_DARK_BLUE, linewidth=1.2, linestyle="--",
+    ax.plot(x, ucl, color=NHS_DARK_BLUE, linewidth=1.2, linestyle="--", drawstyle="steps-mid",
             label="UCL / LCL", zorder=3)
-    ax.plot(x, calc_lcl, color=NHS_DARK_BLUE, linewidth=1.2, linestyle="--",
+    ax.plot(x, lcl, color=NHS_DARK_BLUE, linewidth=1.2, linestyle="--", drawstyle="steps-mid",
             zorder=3)
 
+    if show_warning_limits:
+        for column in ("uwl", "lwl"):
+            ax.plot(x, result[column].to_numpy(dtype=float), color=NHS_DARK_BLUE,
+                    linewidth=1, linestyle=":", drawstyle="steps-mid", zorder=3)
+    if show_zone_c:
+        for column in ("uzc", "lzc"):
+            ax.plot(x, result[column].to_numpy(dtype=float), color=NHS_LIGHT_BLUE,
+                    linewidth=1, linestyle=":", drawstyle="steps-mid", zorder=3)
+
     # --- Centre line --------------------------------------------------------
-    ax.plot(x, calc_mean, color=NHS_BLUE, linewidth=1.8, linestyle="-",
+    ax.plot(x, mean, color=NHS_BLUE, linewidth=1.8, linestyle="-", drawstyle="steps-mid",
             label="Mean", zorder=3)
 
     # --- Data line (thin grey connector) ------------------------------------
@@ -704,14 +742,26 @@ def plot_spc_chart(
         legend_handles = [
             mpatches.Patch(color=NHS_BLUE, label="Mean"),
             mpatches.Patch(color=NHS_DARK_BLUE, label="UCL / LCL"),
-            mpatches.Patch(color=COLOUR_COMMON_CAUSE, label="Common cause"),
-            mpatches.Patch(color=COLOUR_IMPROVEMENT, label="Improvement"),
-            mpatches.Patch(color=COLOUR_CONCERN, label="Concern"),
         ]
+        if improvement_direction is None:
+            legend_handles.extend([
+                mpatches.Patch(color=NHS_LIGHT_GREY, label="Common cause"),
+                mpatches.Patch(color=NHS_PURPLE, label="Special cause"),
+            ])
+        else:
+            legend_handles.extend([
+                mpatches.Patch(color=COLOUR_COMMON_CAUSE, label="Common cause"),
+                mpatches.Patch(color=COLOUR_IMPROVEMENT, label="Improvement"),
+                mpatches.Patch(color=COLOUR_CONCERN, label="Concern"),
+            ])
         if show_target and target is not None:
             legend_handles.append(
                 mpatches.Patch(color=NHS_WARM_YELLOW, label="Target")
             )
+        if show_warning_limits:
+            legend_handles.append(mpatches.Patch(color=NHS_DARK_BLUE, label="Warning limits"))
+        if show_zone_c:
+            legend_handles.append(mpatches.Patch(color=NHS_LIGHT_BLUE, label="Zone C (1 sigma)"))
         ax.legend(
             handles=legend_handles,
             loc="upper center",
@@ -749,6 +799,10 @@ def plot_spc_chart(
             ),
             zorder=10,
         )
+
+    if assumed_denominator is not None:
+        ax.text(0.01, 0.99, f"Warning: no denominator; limits assume {assumed_denominator} per period.",
+                transform=ax.transAxes, fontsize=9, color=NHS_ORANGE, va="top")
 
     # Add bottom padding for legend
     if show_legend:
@@ -788,6 +842,13 @@ def plot_spc_chart(
             target=target,
             subgroup_col=subgroup_col,
             x_col=x_col,
+            shift_points=shift_points,
+            auto_rebase=auto_rebase,
+            baseline=baseline,
+            period_min=period_min,
+            rebase_method=rebase_method,
+            rebase_on=rebase_on,
+            numerator_col=numerator_col,
         )
         _render_summary_figure(summary_data)
         plt.show()
@@ -802,7 +863,7 @@ def plot_run_chart(
     title: str | None = None,
     xlabel: str = "Observation",
     ylabel: str = "Value",
-    improvement_direction: str = "high",
+    improvement_direction: str | None = "high",
     target: float | None = None,
     show_target: bool = False,
     nhs_logo_path: str | None = None,
@@ -817,13 +878,14 @@ def plot_run_chart(
     show_icons: bool = False,
     icon_zoom: float = 0.06,
     show_summary: bool = False,
+    shift_points: int = DEFAULT_SHIFT_POINTS,
 ) -> tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]:
     """Create an NHS MDC run chart with median centre line.
 
     Signals are detected using run-chart rules:
 
     * **Shift** – ≥ 8 consecutive points on the same side of the median.
-    * **Trend** – ≥ 6 consecutive points all increasing *or* all decreasing.
+    * **Trend** – ≥ 8 consecutive points all increasing *or* all decreasing.
 
     Signal points are coloured NHS Orange (concern) or NHS Blue (improvement)
     according to *improvement_direction*.  Common-cause points are grey.
@@ -879,7 +941,7 @@ def plot_run_chart(
     fig : matplotlib.figure.Figure
     ax  : matplotlib.axes.Axes
     """
-    if improvement_direction not in {"high", "low"}:
+    if improvement_direction not in {"high", "low", None}:
         raise ValueError(
             "improvement_direction must be 'high' or 'low', "
             f"got '{improvement_direction}'"
@@ -887,7 +949,7 @@ def plot_run_chart(
 
     # --- Compute median and detect signals ----------------------------------
     result = calculate_control_limits(data, chart_type="run", value_col=value_col)
-    result = detect_run_chart_signals(result, value_col=value_col)
+    result = detect_run_chart_signals(result, value_col=value_col, shift_points=shift_points)
 
     # --- Axes setup ---------------------------------------------------------
     if ax is None:
@@ -900,9 +962,6 @@ def plot_run_chart(
 
     values = result[value_col].to_numpy(dtype=float)
     median = result["mean"].to_numpy(dtype=float)
-    run_signal = result["run_signal"].to_numpy(dtype=bool)
-    run_shift = result["run_shift"].to_numpy(dtype=bool)
-
     # --- Median line --------------------------------------------------------
     ax.plot(x, median, color=NHS_BLUE, linewidth=1.8, linestyle="-",
             label="Median", zorder=3)
@@ -912,15 +971,9 @@ def plot_run_chart(
             alpha=0.6, zorder=2)
 
     # --- Data points --------------------------------------------------------
-    for i, (xi, yi) in enumerate(zip(x, values)):
-        if not run_signal[i]:
-            colour = COLOUR_COMMON_CAUSE
-        else:
-            is_high = yi > median[i]
-            if improvement_direction == "high":
-                colour = COLOUR_IMPROVEMENT if is_high else COLOUR_CONCERN
-            else:
-                colour = COLOUR_CONCERN if is_high else COLOUR_IMPROVEMENT
+    colours = determine_point_colours(result, value_col=value_col,
+                                      improvement_direction=improvement_direction)
+    for xi, yi, colour in zip(x, values, colours):
         ax.plot(xi, yi, "o", color=colour, markersize=6, zorder=4)
 
     # --- Optional target line -----------------------------------------------
@@ -957,10 +1010,18 @@ def plot_run_chart(
     if show_legend:
         legend_handles = [
             mpatches.Patch(color=NHS_BLUE, label="Median"),
-            mpatches.Patch(color=COLOUR_COMMON_CAUSE, label="Common cause"),
-            mpatches.Patch(color=COLOUR_IMPROVEMENT, label="Improvement signal"),
-            mpatches.Patch(color=COLOUR_CONCERN, label="Concern signal"),
         ]
+        if improvement_direction is None:
+            legend_handles.extend([
+                mpatches.Patch(color=NHS_LIGHT_GREY, label="Common cause"),
+                mpatches.Patch(color=NHS_PURPLE, label="Special cause"),
+            ])
+        else:
+            legend_handles.extend([
+                mpatches.Patch(color=COLOUR_COMMON_CAUSE, label="Common cause"),
+                mpatches.Patch(color=COLOUR_IMPROVEMENT, label="Improvement signal"),
+                mpatches.Patch(color=COLOUR_CONCERN, label="Concern signal"),
+            ])
         if show_target and target is not None:
             legend_handles.append(
                 mpatches.Patch(color=NHS_WARM_YELLOW, label="Target")
@@ -994,20 +1055,9 @@ def plot_run_chart(
 
     # --- MDC variation icon (run charts have no assurance) -------------------
     if show_icons:
-        # Run charts don't have UCL/LCL, so only variation icon applies.
-        # Determine variation from run signals instead.
-        run_signal = result["run_signal"].to_numpy(dtype=bool)
-        if not run_signal.any():
-            variation = "common_cause"
-        else:
-            values_arr = result[value_col].to_numpy(dtype=float)
-            median_arr = result["mean"].to_numpy(dtype=float)
-            last_sig = int(np.where(run_signal)[0][-1])
-            val_is_high = values_arr[last_sig] > median_arr[last_sig]
-            if improvement_direction == "high":
-                variation = "improvement_high" if val_is_high else "concern_low"
-            else:
-                variation = "concern_high" if val_is_high else "improvement_low"
+        variation = determine_variation_type(
+            result, value_col=value_col, improvement_direction=improvement_direction
+        )
         _add_mdc_icons(
             fig, ax, variation, "no_target",
             icon_zoom=icon_zoom,
@@ -1023,6 +1073,7 @@ def plot_run_chart(
             improvement_direction=improvement_direction,
             target=target,
             x_col=x_col,
+            shift_points=shift_points,
         )
         _render_summary_figure(summary_data)
         plt.show()
@@ -1040,6 +1091,8 @@ _VARIATION_LABELS = {
     "common_cause": "Common-cause variation",
     "concern_high": "Special-cause concern (high)",
     "concern_low": "Special-cause concern (low)",
+    "neither_high": "Special-cause high (no improvement direction)",
+    "neither_low": "Special-cause low (no improvement direction)",
 }
 
 _ASSURANCE_LABELS = {
@@ -1119,38 +1172,43 @@ def plot_mdc_summary_table(
         improvement_direction = row.get("improvement_direction", "high")
         target = row.get("target", None)
         subgroup_col = row.get("subgroup_col", "subgroup_size")
+        shift_points = row.get("shift_points", DEFAULT_SHIFT_POINTS)
+        t_input = row.get("t_input", "intervals")
+        if t_input not in {"intervals", "counts"}:
+            raise ValueError("t_input must be 'intervals' or 'counts'")
+        chart_type_key = _normalise_chart_type(chart_type)
+        if chart_type_key == "t" and t_input == "counts":
+            data = event_counts_to_intervals(data, value_col=value_col, period_col=row.get("x_col"))
+        data, subgroup_col, assumed_denominator = _assume_denominator(data, chart_type_key, subgroup_col)
+        if assumed_denominator is not None:
+            description = (description + " " if description else "") + f"Denominator assumed: {assumed_denominator}."
 
-        is_run = chart_type.lower() == "run"
+        is_run = chart_type_key == "run"
 
         # Calculate limits and detect signals
+        auto_rebase = row.get("auto_rebase", False)
         if is_run:
+            if auto_rebase:
+                raise ValueError("Auto-rebasing is not supported for run charts.")
             result = calculate_control_limits(data, chart_type="run", value_col=value_col)
-            result = detect_run_chart_signals(result, value_col=value_col)
+            result = detect_run_chart_signals(result, value_col=value_col, shift_points=shift_points)
         else:
-            result = calculate_control_limits(
-                data, chart_type=chart_type, value_col=value_col,
-                subgroup_col=subgroup_col if chart_type.lower() in ("p", "u") else None,
-            )
-            result = detect_special_causes(result, value_col=value_col)
+            if auto_rebase:
+                result = rebase_control_limits(
+                    data, chart_type=chart_type, value_col=value_col, subgroup_col=subgroup_col,
+                    improvement_direction=improvement_direction, baseline=row.get("baseline", 15),
+                    period_min=row.get("period_min", 21), shift_rule_threshold=shift_points,
+                )
+            else:
+                result = calculate_control_limits(
+                    data, chart_type=chart_type, value_col=value_col, subgroup_col=subgroup_col,
+                )
+            result = detect_special_causes(result, value_col=value_col, shift_points=shift_points)
 
         # Variation
-        if is_run:
-            run_signal = result["run_signal"].to_numpy(dtype=bool)
-            if not run_signal.any():
-                variation = "common_cause"
-            else:
-                values_arr = result[value_col].to_numpy(dtype=float)
-                median_arr = result["mean"].to_numpy(dtype=float)
-                last_sig = int(np.where(run_signal)[0][-1])
-                val_is_high = values_arr[last_sig] > median_arr[last_sig]
-                if improvement_direction == "high":
-                    variation = "improvement_high" if val_is_high else "concern_low"
-                else:
-                    variation = "concern_high" if val_is_high else "improvement_low"
-        else:
-            variation = determine_variation_type(
-                result, value_col=value_col, improvement_direction=improvement_direction,
-            )
+        variation = determine_variation_type(
+            result, value_col=value_col, improvement_direction=improvement_direction,
+        )
 
         # Assurance
         if is_run or target is None:
@@ -1164,7 +1222,7 @@ def plot_mdc_summary_table(
         latest_str = f"{latest_val:.4g}"
 
         variation_label = _VARIATION_LABELS.get(variation, variation)
-        assurance_label = _ASSURANCE_LABELS.get(assurance, assurance)
+        assurance_label = _ASSURANCE_LABELS.get(assurance, assurance) if improvement_direction is not None else ""
         target_str = f"{target:.4g}" if target is not None else ""
 
         # Columns: Measure | Description | (icon) | Variation | (icon) | Assurance | Target | Value
@@ -1174,11 +1232,13 @@ def plot_mdc_summary_table(
 
         # Queue icon inserts — col 2 = variation icon, col 4 = assurance icon
         var_path = _VARIATION_ICON_MAP.get(variation)
-        if var_path and var_path.exists():
+        if variation in {"neither_high", "neither_low"}:
+            icon_cells.append((i, 2, variation))
+        elif var_path and var_path.exists():
             icon_cells.append((i, 2, str(var_path)))
 
         ass_path = _ASSURANCE_ICON_MAP.get(assurance)
-        if ass_path and ass_path.exists():
+        if improvement_direction is not None and ass_path and ass_path.exists():
             icon_cells.append((i, 4, str(ass_path)))
 
     # ---- draw table ---------------------------------------------------------
@@ -1234,11 +1294,13 @@ def plot_mdc_summary_table(
         cx = bbox_fig.x0 + bbox_fig.width * 0.5
         cy = bbox_fig.y0 + bbox_fig.height * 0.5
 
-        img = mpimg.imread(icon_path_str)
         target_h = icon_zoom * fig_h
-        zoom = target_h / img.shape[0] if img.shape[0] > 0 else 0.1
-
-        imagebox = OffsetImage(img, zoom=zoom)
+        if icon_path_str in {"neither_high", "neither_low"}:
+            imagebox = _neutral_variation_icon(icon_path_str, target_h * 72 / fig.dpi)
+        else:
+            img = mpimg.imread(icon_path_str)
+            zoom = target_h / img.shape[0] if img.shape[0] > 0 else 0.1
+            imagebox = OffsetImage(img, zoom=zoom)
         ab = AnnotationBbox(
             imagebox,
             (cx, cy),

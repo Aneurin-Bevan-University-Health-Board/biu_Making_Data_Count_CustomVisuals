@@ -23,8 +23,8 @@ NHS MDC Special-Cause rules implemented (SPC charts)
    all below the centre line (mean).
 3. **Rule 3 – Trend**: **eight** or more consecutive points all going up *or*
    all going down.
-4. **Rule 4 – Two-in-three**: two out of three consecutive points in the
-   warning zone (between 2-sigma and 3-sigma limits) on the same side.
+4. **Rule 4 – Two-in-three**: two out of three consecutive points beyond the
+    2-sigma warning limits, with all three on the same side of the centre line.
 
 The shift and trend rules share one run length (``shift_points``, default 8).
 
@@ -62,6 +62,8 @@ NHS_GREY = "#768692"
 NHS_WARM_YELLOW = "#FFB81C"
 NHS_LIGHT_BLUE = "#41B6E6"
 NHS_PALE_GREY = "#E8EDEE"
+NHS_PURPLE = "#6424E2"
+NHS_LIGHT_GREY = "#A2ADB5"
 
 # Colour assigned to each point category
 COLOUR_COMMON_CAUSE = NHS_GREY
@@ -77,6 +79,82 @@ DEFAULT_SHIFT_POINTS = 8
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+
+def _normalise_chart_type(chart_type: str) -> str:
+    key = chart_type.strip().lower()
+    if key.endswith("chart"):
+        key = key[:-5].strip().rstrip("-_").strip()
+    aliases = {"i": "xmr", "p'": "pprime", "p-prime": "pprime", "p_prime": "pprime",
+               "u'": "uprime", "u-prime": "uprime", "u_prime": "uprime"}
+    return aliases.get(key, key)
+
+
+def _assume_denominator(data: pd.DataFrame, chart_type: str, subgroup_col: str | None,
+                        numerator_col: str | None = None):
+    if (not isinstance(data, pd.DataFrame) or chart_type not in {"p", "pprime", "u", "uprime"} or numerator_col is not None
+            or (subgroup_col is not None and subgroup_col in data.columns)):
+        return data, subgroup_col, None
+    name = "__abspc_assumed_denominator"
+    while name in data.columns:
+        name += "_"
+    assumed = 100 if chart_type in {"p", "pprime"} else 1
+    result = data.copy()
+    result[name] = assumed
+    return result, name, assumed
+
+
+def event_counts_to_intervals(
+    data: pd.DataFrame,
+    value_col: str = "value",
+    period_col: str | None = None,
+) -> pd.DataFrame:
+    """Convert event counts per period to time-between-event observations.
+
+    Date and numeric periods produce intervals in days; other labels use row
+    positions. The returned rows correspond to the later event in each pair.
+    """
+    counts = pd.to_numeric(data[value_col], errors="coerce").to_numpy(dtype=float)
+    invalid = ~np.isfinite(counts) | (counts < 0) | (counts != np.floor(counts))
+    if invalid.any():
+        pos = int(np.flatnonzero(invalid)[0])
+        label = data[period_col].iloc[pos] if period_col else data.index[pos]
+        raise ValueError(f"A t-chart needs whole non-negative event counts; {label} has {data[value_col].iloc[pos]}.")
+    if period_col is not None:
+        if period_col == value_col:
+            raise ValueError("period_col and value_col must be different")
+        periods = data[period_col]
+    elif isinstance(data.index, pd.DatetimeIndex):
+        periods = pd.Series(data.index, index=data.index)
+    else:
+        periods = None
+
+    if periods is None:
+        positions = np.arange(len(data), dtype=float)
+        unit = "periods"
+    elif pd.api.types.is_numeric_dtype(periods):
+        positions = periods.to_numpy(dtype=float)
+        unit = "days"
+    else:
+        dates = (pd.to_datetime(periods, errors="coerce")
+             if pd.api.types.is_datetime64_any_dtype(periods)
+             else pd.to_datetime(periods, format="%Y-%m-%d", errors="coerce"))
+        if dates.notna().all():
+            positions = dates.to_numpy().astype("datetime64[ns]").astype("int64") / 86400e9
+            unit = "days"
+        else:
+            positions = np.arange(len(data), dtype=float)
+            unit = "periods"
+
+    if not np.isfinite(positions).all() or np.any(np.diff(positions) < 0):
+        raise ValueError("t-chart periods must be finite and in ascending order")
+    event_rows = np.repeat(np.arange(len(data)), counts.astype(int))
+    if len(event_rows) < 2:
+        raise ValueError("A t-chart needs at least two events.")
+    result = data.iloc[event_rows[1:]].copy()
+    result[value_col] = np.diff(positions[event_rows])
+    result.attrs["interval_unit"] = unit
+    return result
 
 
 def calculate_control_limits(
@@ -131,11 +209,8 @@ def calculate_control_limits(
     ValueError
         If *chart_type* is not one of the supported types.
     """
-    chart_type = chart_type.strip().lower() if chart_type else chart_type
-    # An I (Individuals) chart is mathematically identical to an XmR chart.
-    if chart_type == "i":
-        chart_type = "xmr"
-    _SUPPORTED = {"xmr", "p", "u", "c", "t", "g", "run"}
+    chart_type = _normalise_chart_type(chart_type) if chart_type else chart_type
+    _SUPPORTED = {"xmr", "p", "pprime", "u", "uprime", "c", "t", "g", "run"}
     if chart_type not in _SUPPORTED:
         raise ValueError(
             f"Unsupported chart_type '{chart_type}'. "
@@ -146,24 +221,25 @@ def calculate_control_limits(
     # (subgroup size), so validate it as the subgroup column.
     if chart_type == "run":
         validate_data(data, "xmr", value_col=value_col, subgroup_col=None)
-    elif chart_type == "p" and numerator_col is not None:
+    elif chart_type in {"p", "pprime"} and numerator_col is not None:
         validate_data(
             data,
-            chart_type,
+            "p",
             value_col=numerator_col,
             subgroup_col=value_col,
         )
     else:
-        validate_data(data, chart_type, value_col=value_col, subgroup_col=subgroup_col)
+        validation_type = {"pprime": "p", "uprime": "u"}.get(chart_type, chart_type)
+        validate_data(data, validation_type, value_col=value_col, subgroup_col=subgroup_col)
 
     result = data.copy()
 
     if chart_type == "xmr":
         result = _calc_xmr(result, value_col)
-    elif chart_type == "p":
-        result = _calc_p(result, value_col, subgroup_col, numerator_col)
-    elif chart_type == "u":
-        result = _calc_u(result, value_col, subgroup_col)
+    elif chart_type in {"p", "pprime"}:
+        result = _calc_p(result, value_col, subgroup_col, numerator_col, laney=chart_type == "pprime")
+    elif chart_type in {"u", "uprime"}:
+        result = _calc_u(result, value_col, subgroup_col, laney=chart_type == "uprime")
     elif chart_type == "c":
         result = _calc_c(result, value_col)
     elif chart_type == "t":
@@ -173,10 +249,15 @@ def calculate_control_limits(
     elif chart_type == "run":
         result = _calc_run(result, value_col)
 
+    if chart_type != "run" and "uzc" not in result.columns:
+        result["uzc"] = result["mean"] + (result["ucl"] - result["mean"]) / 3
+        result["lzc"] = result["mean"] - (result["mean"] - result["lcl"]) / 3
+
     # Ensure LCL is non-negative for count / proportion charts
-    if chart_type in {"p", "u", "c", "t", "g"}:
+    if chart_type in {"p", "pprime", "u", "uprime", "c", "t", "g"}:
         result["lcl"] = result["lcl"].clip(lower=0)
         result["lwl"] = result["lwl"].clip(lower=0)
+        result["lzc"] = result["lzc"].clip(lower=0)
 
     return result
 
@@ -200,8 +281,8 @@ def detect_special_causes(
       side of the mean.
     * **Rule 3** – trend: ≥ *shift_points* consecutive points all increasing
       *or* all decreasing.
-    * **Rule 4** – two-in-three: two out of three consecutive points in the
-      warning zone (between 2-sigma and 3-sigma), on the same side of the mean.
+        * **Rule 4** – two-in-three: two out of three consecutive points beyond
+            the warning limits, with all three on the same side of the mean.
       Only applied when *uwl_col* / *lwl_col* are present in *result*.
 
     Parameters
@@ -238,6 +319,7 @@ def detect_special_causes(
           (only set when warning limits are present)
         * ``special_cause`` – True if **any** rule is triggered
     """
+    _check_count("shift_points", shift_points, 2)
     df = result.copy()
     values = df[value_col].to_numpy(dtype=float)
     mean = df[mean_col].to_numpy(dtype=float)
@@ -245,12 +327,16 @@ def detect_special_causes(
     lcl = df[lcl_col].to_numpy(dtype=float)
 
     rule1 = _rule1_astronomical(values, ucl, lcl)
-    rule2 = _rule2_shift(values, mean, run_length=shift_points)
-    rule3 = _rule3_trend(values, run_length=shift_points)
+    phases = df["rebase_phase"].to_numpy() if "rebase_phase" in df.columns else None
+    rule2 = _rule2_shift(values, mean, run_length=shift_points, phases=phases)
+    trend_up, trend_down = _trend_directions(values, shift_points, phases)
+    rule3 = trend_up | trend_down
 
     df["rule1"] = rule1
     df["rule2"] = rule2
     df["rule3"] = rule3
+    df["trend_up"] = trend_up
+    df["trend_down"] = trend_down
 
     has_warning_limits = uwl_col in df.columns and lwl_col in df.columns
     if has_warning_limits:
@@ -271,7 +357,7 @@ def determine_point_colours(
     mean_col: str = "mean",
     ucl_col: str = "ucl",
     lcl_col: str = "lcl",
-    improvement_direction: str = "high",
+    improvement_direction: str | None = "high",
     target: float | None = None,
 ) -> list[str]:
     """Determine the NHS MDC colour for every data point.
@@ -291,12 +377,11 @@ def determine_point_colours(
     lcl_col : str, optional
         Column containing the LCL (default ``"lcl"``).
     improvement_direction : str, optional
-        ``"high"`` if higher values are better (e.g. compliance rate) or
-        ``"low"`` if lower values are better (e.g. error rate).
+        ``"high"`` if higher values are better, ``"low"`` if lower values are
+        better, or ``None`` for neutral plain SPC colours.
         Defaults to ``"high"``.
     target : float or None, optional
-        Optional target value.  When supplied, special-cause points that
-        move towards the target are coloured as improvement.
+        Retained for compatibility. Targets do not affect point colours.
 
     Returns
     -------
@@ -308,7 +393,7 @@ def determine_point_colours(
     ValueError
         If *improvement_direction* is not ``"high"`` or ``"low"``.
     """
-    if improvement_direction not in {"high", "low"}:
+    if improvement_direction not in {"high", "low", None}:
         raise ValueError(
             "improvement_direction must be 'high' or 'low', "
             f"got '{improvement_direction}'"
@@ -324,41 +409,18 @@ def determine_point_colours(
 
     values = result[value_col].to_numpy(dtype=float)
     mean = result[mean_col].to_numpy(dtype=float)
-    ucl = result[ucl_col].to_numpy(dtype=float)
-    lcl = result[lcl_col].to_numpy(dtype=float)
     special_cause = result["special_cause"].to_numpy(dtype=bool)
-    rule1 = result["rule1"].to_numpy(dtype=bool)
-    rule2 = result["rule2"].to_numpy(dtype=bool)
-    rule3 = result["rule3"].to_numpy(dtype=bool)
 
     colours = []
     for i in range(len(values)):
         if not special_cause[i]:
-            colours.append(COLOUR_COMMON_CAUSE)
+            colours.append(NHS_LIGHT_GREY if improvement_direction is None else COLOUR_COMMON_CAUSE)
             continue
-
-        # Determine direction of the special cause
-        is_high = _is_high_signal(
-            values[i], mean[i], ucl[i], lcl[i],
-            rule1[i], rule3,
-            values, mean, i,
-        )
-
-        if target is not None:
-            # Target-aware classification: a special-cause point is an
-            # improvement if it sits on the favourable side of the target
-            # (per *improvement_direction*) OR moves in the favourable
-            # direction relative to the mean.  This avoids mis-colouring
-            # points that have already passed the target on the right side.
-            if improvement_direction == "high":
-                is_improvement = (values[i] >= target) or is_high
-            else:
-                is_improvement = (values[i] <= target) or (not is_high)
-        elif improvement_direction == "high":
-            is_improvement = is_high
-        else:
-            is_improvement = not is_high
-
+        if improvement_direction is None:
+            colours.append(NHS_PURPLE)
+            continue
+        side = _signal_side(result, values, mean, i)
+        is_improvement = side == "both" or side == improvement_direction
         colours.append(COLOUR_IMPROVEMENT if is_improvement else COLOUR_CONCERN)
 
     return colours
@@ -400,16 +462,25 @@ def detect_run_chart_signals(
         * ``run_trend``  – point is part of a *shift_points*+ consecutive up/down trend
         * ``run_signal`` – True if **either** rule is triggered
     """
+    _check_count("shift_points", shift_points, 2)
     df = result.copy()
     values = df[value_col].to_numpy(dtype=float)
     median = df[median_col].to_numpy(dtype=float)
 
-    run_shift = _rule2_shift(values, median, run_length=shift_points)
-    run_trend = _rule3_trend(values, run_length=shift_points)
+    phases = df["rebase_phase"].to_numpy() if "rebase_phase" in df.columns else None
+    run_shift = _rule2_shift(values, median, run_length=shift_points, phases=phases)
+    trend_up, trend_down = _trend_directions(values, shift_points, phases)
+    run_trend = trend_up | trend_down
 
     df["run_shift"] = run_shift
     df["run_trend"] = run_trend
+    df["trend_up"] = trend_up
+    df["trend_down"] = trend_down
     df["run_signal"] = run_shift | run_trend
+    df["rule1"] = False
+    df["rule2"] = run_shift
+    df["rule3"] = run_trend
+    df["special_cause"] = df["run_signal"]
 
     return df
 
@@ -417,7 +488,7 @@ def detect_run_chart_signals(
 def rebase_control_limits(
     data: pd.DataFrame,
     chart_type: str,
-    improvement_direction: str = "high",
+    improvement_direction: str | None = "high",
     value_col: str = "value",
     subgroup_col: str | None = "subgroup_size",
     numerator_col: str | None = None,
@@ -438,7 +509,7 @@ def rebase_control_limits(
     implemented in the R package *autospc*:
 
     1. The first limits are calculated from the first *baseline_length*
-       points (default *period_min*) and extended over later data.
+    points (default *baseline*, 15) and extended over later data.
     2. A run of *shift_rule_threshold* or more points on one side of the
        prevailing centre line, starting after the current calculation period,
        triggers *candidate* limits calculated from the first *period_min*
@@ -454,8 +525,8 @@ def rebase_control_limits(
        *period_min* points and extended forwards, so adding data never
        changes earlier limits ("no regrets").
 
-    A shift in either direction can re-establish limits, so *rebase_on*,
-    *baseline* and *min_phase_length* are ignored.  Series shorter than
+    A shift in either direction can re-establish limits, so *rebase_on* and
+    *min_phase_length* are ignored.  Series shorter than
     *period_min* get a single set of limits from all their points.
 
     ``"legacy"`` – the earlier abspc behaviour: limits are recalculated from
@@ -489,16 +560,15 @@ def rebase_control_limits(
         Legacy only.  ``"improvement"`` (default), ``"worsening"`` or
         ``"any"`` — which direction of shift triggers a rebase.
     baseline : int, optional
-        Legacy only.  Points that must accumulate within a phase before a
-        rebase is permitted (default ``15``).
+        First calculation period for stable shift, or the minimum points
+        before the first legacy rebase (default ``15``).
     method : str, optional
         ``"stable_shift"`` (default) or ``"legacy"``.
     period_min : int, optional
         Stable shift only.  Minimum points used to calculate a set of limits
         (default ``21``; ``24`` is recommended for monthly data).
     baseline_length : int or None, optional
-        Stable shift only.  Points in the first calculation period (default
-        *period_min*).
+        Stable shift only.  Overrides *baseline* for the first period.
     shift_rule_threshold : int, optional
         Stable shift only.  Run length that counts as a shift (default ``8``).
 
@@ -522,17 +592,14 @@ def rebase_control_limits(
         If *chart_type* is ``"run"``, *improvement_direction*, *rebase_on*
         or *method* is invalid, or a count argument is out of range.
     """
-    chart_type_key = chart_type.strip().lower() if chart_type else chart_type
-    # An I (Individuals) chart is mathematically identical to an XmR chart.
-    if chart_type_key == "i":
-        chart_type_key = "xmr"
-        chart_type = "xmr"
+    chart_type_key = _normalise_chart_type(chart_type) if chart_type else chart_type
+    chart_type = chart_type_key
     if chart_type_key == "run":
         raise ValueError(
             "Auto-rebasing is not supported for run charts.  "
             "Use chart_type one of 'xmr', 'p', 'u', 'c', 't', 'g'."
         )
-    if improvement_direction not in {"high", "low"}:
+    if improvement_direction not in {"high", "low", None}:
         raise ValueError(
             "improvement_direction must be 'high' or 'low', "
             f"got '{improvement_direction}'"
@@ -550,10 +617,14 @@ def rebase_control_limits(
         raise ValueError(
             f"method must be one of {REBASE_METHODS}, got '{method}'"
         )
+    if method == "legacy" and improvement_direction is None and rebase_on != "any":
+        raise ValueError("legacy directional rebasing requires an improvement_direction")
     _check_count("period_min", period_min, 2)
     _check_count("shift_rule_threshold", shift_rule_threshold, 2)
     if baseline_length is not None:
         _check_count("baseline_length", baseline_length, 2)
+    elif method == "stable_shift" and baseline == 1:
+        raise ValueError("baseline must be 0 or an integer >= 2 for stable shift")
 
     limit_kwargs = dict(
         chart_type=chart_type,
@@ -564,12 +635,13 @@ def rebase_control_limits(
 
     if method == "legacy":
         return _rebase_legacy(
-            data, limit_kwargs, improvement_direction,
+            data, limit_kwargs, improvement_direction or "high",
             min_phase_length, rebase_on, baseline,
         )
     return _rebase_stable_shift(
         data, limit_kwargs, chart_type_key,
-        period_min, baseline_length or period_min, shift_rule_threshold,
+        period_min, baseline_length if baseline_length is not None else (baseline or period_min),
+        shift_rule_threshold,
     )
 
 
@@ -598,7 +670,7 @@ def _rebase_stable_shift(
     result = calculate_control_limits(data, **limit_kwargs)
     values = result[value_col].to_numpy(dtype=float)
 
-    is_denominator_chart = chart_type in {"p", "u"}
+    is_denominator_chart = chart_type in {"p", "pprime", "u", "uprime"}
     # Re-detecting counts on a short slice could misread them, so slices of
     # the already-converted series are used (except numerator_col p charts,
     # whose raw columns are unambiguous).
@@ -609,9 +681,12 @@ def _rebase_stable_shift(
     def limits_for(start: int, stop: int) -> pd.DataFrame:
         key = (start, stop)
         if key not in cache:
-            cache[key] = calculate_control_limits(
-                source.iloc[start:stop].reset_index(drop=True), **limit_kwargs
-            )
+            subset = source.iloc[start:stop].reset_index(drop=True)
+            if chart_type in {"u", "uprime"} and numerator_col is None:
+                cache[key] = _calc_u(subset.copy(), value_col, limit_kwargs["subgroup_col"],
+                                     laney=chart_type == "uprime", already_scaled=True)
+            else:
+                cache[key] = calculate_control_limits(subset, **limit_kwargs)
         return cache[key]
 
     periods, log = _stable_shift_periods(
@@ -637,16 +712,16 @@ def _rebase_stable_shift(
         if is_denominator_chart:
             # Per-point limits from the period's centre line and each point's own size
             centre = float(calc["mean"].iloc[0])
-            spread = centre * (1 - centre) if chart_type == "p" else centre
-            sigma = np.sqrt(spread / sizes[rows])
+            spread = centre * (1 - centre) if chart_type in {"p", "pprime"} else centre
+            sigma = np.sqrt(spread / sizes[rows]) * calc.attrs.get("sigma_z", 1.0)
             result.iloc[rows, result.columns.get_loc("mean")] = centre
-            for col, k in (("ucl", 3), ("lcl", -3), ("uwl", 2), ("lwl", -2)):
+            for col, k in (("ucl", 3), ("lcl", -3), ("uwl", 2), ("lwl", -2), ("uzc", 1), ("lzc", -1)):
                 limit = centre + k * sigma
                 if k < 0:
                     limit = np.clip(limit, 0, None)
                 result.iloc[rows, result.columns.get_loc(col)] = limit
         else:
-            for col in ("mean", "ucl", "lcl", "uwl", "lwl"):
+            for col in ("mean", "ucl", "lcl", "uwl", "lwl", "uzc", "lzc"):
                 result.iloc[rows, result.columns.get_loc(col)] = calc[col].iloc[0]
 
     result["rebase_phase"] = phase_col
@@ -804,7 +879,7 @@ def _rebase_legacy(
         prev_phase_raw = data.iloc[phase_start:abs_rebase].reset_index(drop=True)
         if len(prev_phase_raw) >= 2:
             prev_phase_result = calculate_control_limits(prev_phase_raw, **limit_kwargs)
-            for col in ("mean", "ucl", "lcl", "uwl", "lwl"):
+            for col in ("mean", "ucl", "lcl", "uwl", "lwl", "uzc", "lzc"):
                 if col in prev_phase_result.columns:
                     result.iloc[
                         phase_start:abs_rebase, result.columns.get_loc(col)
@@ -816,7 +891,7 @@ def _rebase_legacy(
 
         phase += 1
         # Write the new phase's limits back into the full result DataFrame
-        for col in ("mean", "ucl", "lcl", "uwl", "lwl"):
+        for col in ("mean", "ucl", "lcl", "uwl", "lwl", "uzc", "lzc"):
             if col in new_phase_result.columns:
                 result.iloc[
                     abs_rebase:, result.columns.get_loc(col)
@@ -836,12 +911,11 @@ def determine_variation_type(
     result: pd.DataFrame,
     value_col: str = "value",
     mean_col: str = "mean",
-    improvement_direction: str = "high",
+    improvement_direction: str | None = "high",
 ) -> str:
     """Determine the overall variation icon type for an SPC chart.
 
-    Examines the most recent special-cause signals to classify the process
-    into one of:
+    Examines the latest point to classify the process into one of:
 
     * ``"improvement_high"`` – special cause improving, values significantly higher
     * ``"improvement_low"``  – special cause improving, values significantly lower
@@ -865,7 +939,7 @@ def determine_variation_type(
     str
         One of the variation type strings listed above.
     """
-    if improvement_direction not in {"high", "low"}:
+    if improvement_direction not in {"high", "low", None}:
         raise ValueError(
             "improvement_direction must be 'high' or 'low', "
             f"got '{improvement_direction}'"
@@ -874,44 +948,26 @@ def determine_variation_type(
     if "special_cause" not in result.columns:
         return "common_cause"
 
-    # Look at the most recent data points for the overall assessment
     sc = result["special_cause"].to_numpy(dtype=bool)
-    if not sc.any():
+    if not len(sc) or not sc[-1]:
         return "common_cause"
 
     values = result[value_col].to_numpy(dtype=float)
     mean = result[mean_col].to_numpy(dtype=float)
 
-    # Assess the most recent special-cause point, classified exactly as its
-    # point is coloured so the icon and the chart agree
-    last_sc_idx = int(np.where(sc)[0][-1])
-    if {"rule1", "rule3", "ucl"}.issubset(result.columns):
-        value_is_high = _is_high_signal(
-            values[last_sc_idx], mean[last_sc_idx],
-            float(result["ucl"].iloc[last_sc_idx]), float("nan"),
-            bool(result["rule1"].iloc[last_sc_idx]),
-            result["rule3"].to_numpy(dtype=bool),
-            values, mean, last_sc_idx,
-        )
-    else:
-        value_is_high = values[last_sc_idx] > mean[last_sc_idx]
-
-    if improvement_direction == "high":
-        if value_is_high:
-            return "improvement_high"
-        else:
-            return "concern_low"
-    else:  # improvement_direction == "low"
-        if value_is_high:
-            return "concern_high"
-        else:
-            return "improvement_low"
+    last_sc_idx = len(sc) - 1
+    side = _signal_side(result, values, mean, last_sc_idx)
+    if improvement_direction is None:
+        return "neither_low" if side == "low" else "neither_high"
+    if side == "both" or side == improvement_direction:
+        return "improvement_" + improvement_direction
+    return "concern_" + side
 
 
 def determine_assurance_type(
     result: pd.DataFrame,
-    target: float | None,
-    improvement_direction: str = "high",
+    target: float | list[float] | np.ndarray | pd.Series | None,
+    improvement_direction: str | None = "high",
     ucl_col: str = "ucl",
     lcl_col: str = "lcl",
 ) -> str:
@@ -944,7 +1000,11 @@ def determine_assurance_type(
     str
         One of ``"pass"``, ``"hit_or_miss"``, ``"fail"``, or ``"no_target"``.
     """
-    if target is None:
+    if isinstance(target, (list, tuple, np.ndarray, pd.Series)):
+        target = target[-1] if len(target) and not isinstance(target, pd.Series) else (
+            target.iloc[-1] if len(target) else None
+        )
+    if target is None or improvement_direction is None or not np.isfinite(target):
         return "no_target"
 
     if ucl_col not in result.columns or lcl_col not in result.columns:
@@ -990,7 +1050,8 @@ def _calc_xmr(df: pd.DataFrame, value_col: str) -> pd.DataFrame:
     values = df[value_col].to_numpy(dtype=float)
     mean_val = np.nanmean(values)
     moving_range = np.abs(np.diff(values))
-    mean_mr = np.nanmean(moving_range)
+    finite_ranges = moving_range[np.isfinite(moving_range)]
+    mean_mr = float(finite_ranges.mean()) if len(finite_ranges) else 0.0
 
     # 3 / d2 ≈ 2.659, rounded to 2.66 in NHS MDC guidance
     d2 = 1.128
@@ -1010,12 +1071,13 @@ def _calc_p(
     value_col: str,
     subgroup_col: str | None,
     numerator_col: str | None,
+    laney: bool = False,
 ) -> pd.DataFrame:
     """p-chart (proportion) calculations with varying subgroup sizes.
 
     *value_col* may contain either pre-computed proportions (values in
     ``[0, 1]``) or raw numerator counts (any value > 1, or integer dtype).
-    Raw counts are auto-detected and converted to proportions using
+    Raw counts above 1 are auto-detected and converted to proportions using
     *subgroup_col* as the denominator so that points and limits are both
     plotted on the proportion scale.
     """
@@ -1031,10 +1093,7 @@ def _calc_p(
         raw = df[value_col].to_numpy(dtype=float)
         # Auto-detect raw counts: integer dtype or any value > 1 (proportions
         # cannot exceed 1). Convert to proportions using subgroup sizes.
-        is_count = (
-            pd.api.types.is_integer_dtype(df[value_col])
-            or np.any(raw[~np.isnan(raw)] > 1.0)
-        )
+        is_count = np.any(raw[~np.isnan(raw)] > 1.0)
         if is_count:
             p_i = raw / n
             p_bar = np.nansum(raw) / np.nansum(n)
@@ -1045,6 +1104,9 @@ def _calc_p(
             p_bar = np.nansum(p_i * n) / np.nansum(n)
 
     sigma_i = np.sqrt(p_bar * (1 - p_bar) / n)
+    sigma_z = _laney_sigma_z(p_i, p_bar, sigma_i) if laney else 1.0
+    sigma_i = sigma_i * sigma_z
+    df.attrs["sigma_z"] = sigma_z
 
     df["mean"] = p_bar
     df["ucl"] = p_bar + 3 * sigma_i
@@ -1059,6 +1121,8 @@ def _calc_u(
     df: pd.DataFrame,
     value_col: str,
     subgroup_col: str | None,
+    laney: bool = False,
+    already_scaled: bool = False,
 ) -> pd.DataFrame:
     """u-chart (counts per unit) calculations with varying subgroup sizes.
 
@@ -1072,7 +1136,8 @@ def _calc_u(
 
     # Auto-detect raw counts: integer dtype implies counts (rates are
     # generally fractional). Convert to per-unit rates.
-    is_count = pd.api.types.is_integer_dtype(df[value_col])
+    finite = raw[np.isfinite(raw)]
+    is_count = not already_scaled and np.all(finite == np.floor(finite))
     if is_count:
         u_i = raw / n
         u_bar = np.nansum(raw) / np.nansum(n)
@@ -1082,6 +1147,9 @@ def _calc_u(
         u_bar = np.nansum(u_i * n) / np.nansum(n)
 
     sigma_i = np.sqrt(u_bar / n)
+    sigma_z = _laney_sigma_z(u_i, u_bar, sigma_i) if laney else 1.0
+    sigma_i = sigma_i * sigma_z
+    df.attrs["sigma_z"] = sigma_z
 
     df["mean"] = u_bar
     df["ucl"] = u_bar + 3 * sigma_i
@@ -1089,6 +1157,14 @@ def _calc_u(
     df["uwl"] = u_bar + 2 * sigma_i
     df["lwl"] = u_bar - 2 * sigma_i
     return df
+
+
+def _laney_sigma_z(values: np.ndarray, centre: float, sigma: np.ndarray) -> float:
+    z = np.full(len(values), np.nan)
+    np.divide(values - centre, sigma, out=z, where=sigma > 0)
+    moving_ranges = np.abs(np.diff(z))
+    moving_ranges = moving_ranges[np.isfinite(moving_ranges)]
+    return max(float(moving_ranges.mean()) / 1.128, 1.0) if len(moving_ranges) else 1.0
 
 
 def _calc_c(df: pd.DataFrame, value_col: str) -> pd.DataFrame:
@@ -1159,6 +1235,8 @@ def _calc_t(df: pd.DataFrame, value_col: str) -> pd.DataFrame:
     df["lcl"] = _back(lcl_t)
     df["uwl"] = _back(uwl_t)
     df["lwl"] = _back(lwl_t)
+    df["uzc"] = _back(mean_t + sigma_multiplier / 3 * mean_mr)
+    df["lzc"] = _back(mean_t - sigma_multiplier / 3 * mean_mr)
     return df
 
 
@@ -1216,6 +1294,7 @@ def _rule2_shift(
     values: np.ndarray,
     mean: np.ndarray,
     run_length: int = 8,
+    phases: np.ndarray | None = None,
 ) -> np.ndarray:
     """Rule 2 – run of *run_length* consecutive points on the same side of mean."""
     n = len(values)
@@ -1225,6 +1304,8 @@ def _rule2_shift(
 
     for start in range(n - run_length + 1):
         end = start + run_length
+        if phases is not None and not np.all(phases[start:end] == phases[start]):
+            continue
         segment_above = above[start:end]
         segment_below = below[start:end]
         if segment_above.all() or segment_below.all():
@@ -1233,19 +1314,33 @@ def _rule2_shift(
     return flags
 
 
-def _rule3_trend(values: np.ndarray, run_length: int = 6) -> np.ndarray:
-    """Rule 3 – run of *run_length* consecutive points increasing/decreasing."""
+def _trend_directions(
+    values: np.ndarray,
+    run_length: int,
+    phases: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
     n = len(values)
-    flags = np.zeros(n, dtype=bool)
-    diffs = np.diff(values)  # length n-1
+    up = np.zeros(n, dtype=bool)
+    down = np.zeros(n, dtype=bool)
+    diffs = np.diff(values)
 
     for start in range(n - run_length + 1):
-        # We need (run_length - 1) consecutive diffs all same sign
+        end = start + run_length
+        if phases is not None and not np.all(phases[start:end] == phases[start]):
+            continue
         seg = diffs[start : start + run_length - 1]
-        if (seg > 0).all() or (seg < 0).all():
-            flags[start : start + run_length] = True
+        if (seg > 0).all():
+            up[start:end] = True
+        elif (seg < 0).all():
+            down[start:end] = True
 
-    return flags
+    return up, down
+
+
+def _rule3_trend(values: np.ndarray, run_length: int = 8) -> np.ndarray:
+    """Rule 3 – run of *run_length* consecutive points increasing/decreasing."""
+    up, down = _trend_directions(values, run_length)
+    return up | down
 
 
 def _rule4_two_in_three(
@@ -1256,23 +1351,13 @@ def _rule4_two_in_three(
     uwl: np.ndarray,
     lwl: np.ndarray,
 ) -> np.ndarray:
-    """Rule 4 – 2 out of 3 consecutive points in the warning zone on same side.
-
-    The warning zone is the region between the 2-sigma warning limits
-    (``uwl``/``lwl``) and the 3-sigma control limits (``ucl``/``lcl``).
-    Both qualifying points must be on the same side of the centre line.
-
-    Aligned with ``ptd_two_in_three`` from NHSRplotthedots.
-    """
+    """Rule 4 – two of three beyond warning limits, all on the same side."""
     n = len(values)
     flags = np.zeros(n, dtype=bool)
 
-    # close_to_limits: 1 if in warning zone (above uwl or below lwl) and not outside limits
-    outside = (values > ucl) | (values < lcl)
-    close = ~outside & ((values > uwl) | (values < lwl))
+    close = (values > uwl) | (values < lwl)
 
-    # relative_to_mean: +1 if above mean, -1 if below, 0 if equal
-    rtm = np.sign(values - mean).astype(int)
+    rtm = np.where(values > mean, 1, -1)
 
     # Slide a window of 3 and check if ≥2 are close AND all 3 on same side
     for i in range(n):
@@ -1297,37 +1382,15 @@ def _rule4_two_in_three(
 # ---------------------------------------------------------------------------
 
 
-def _is_high_signal(
-    value: float,
-    mean: float,
-    ucl: float,
-    lcl: float,
-    is_rule1: bool,
-    trend_flags: np.ndarray,
-    all_values: np.ndarray,
-    all_means: np.ndarray,
-    idx: int,
-) -> bool:
-    """Return True if the special-cause signal is in the *high* direction."""
-    if is_rule1:
-        return value > ucl
-    # A trend is coloured by its slope even inside a shift, so a fall from a
-    # peak is never shown as an improvement.
-    if trend_flags[idx]:
-        n = len(all_values)
-        # Prefer the next point so the first point of a run takes its direction
-        if idx < n - 1 and trend_flags[idx + 1]:
-            return float(all_values[idx + 1]) > float(all_values[idx])
-        if idx > 0:
-            return float(all_values[idx]) > float(all_values[idx - 1])
-        return float(all_values[idx + 1]) > float(all_values[idx])
-    # Rule 2 or 4: look at which side of mean the point is on
-    return value > mean
-
-
-def _towards_target(value: float, mean: float, target: float) -> bool:
-    """Return True if *value* is closer to *target* than the mean is."""
-    return abs(value - target) < abs(mean - target)
+def _signal_side(result: pd.DataFrame, values: np.ndarray, mean: np.ndarray, idx: int) -> str:
+    if {"trend_up", "trend_down"}.issubset(result.columns):
+        up = bool(result["trend_up"].iloc[idx])
+        down = bool(result["trend_down"].iloc[idx])
+        if up and down:
+            return "both"
+        if up or down:
+            return "high" if up else "low"
+    return "high" if values[idx] > mean[idx] else "low"
 
 
 def _find_improvement_shift_start(
@@ -1400,10 +1463,18 @@ def show_summary(
     data: pd.DataFrame,
     chart_type: str = "XmR",
     value_col: str = "value",
-    improvement_direction: str = "high",
+    improvement_direction: str | None = "high",
     target: float | None = None,
     subgroup_col: str | None = "subgroup_size",
     x_col: str | None = None,
+    shift_points: int = DEFAULT_SHIFT_POINTS,
+    t_input: str = "intervals",
+    auto_rebase: bool = False,
+    baseline: int = 15,
+    period_min: int = 21,
+    rebase_method: str = "stable_shift",
+    rebase_on: str = "improvement",
+    numerator_col: str | None = None,
 ) -> dict:
     """Generate an analysis summary for SPC charts.
 
@@ -1456,55 +1527,56 @@ def show_summary(
     >>> summary["rules_triggered"]
     {'R1': 1}
     """
-    validate_data(data, chart_type, value_col, subgroup_col)
+    if t_input not in {"intervals", "counts"}:
+        raise ValueError("t_input must be 'intervals' or 'counts'")
+    chart_type_key = _normalise_chart_type(chart_type)
+    if chart_type_key == "t" and t_input == "counts":
+        data = event_counts_to_intervals(data, value_col=value_col, period_col=x_col)
+    data, subgroup_col, assumed_denominator = _assume_denominator(
+        data, chart_type_key, subgroup_col, numerator_col
+    )
     
-    is_run = chart_type.lower() == "run"
+    is_run = chart_type_key == "run"
     
     # Calculate control limits and detect signals
     if is_run:
+        if auto_rebase:
+            raise ValueError("Auto-rebasing is not supported for run charts.")
         result = calculate_control_limits(data, chart_type="run", value_col=value_col)
-        result = detect_run_chart_signals(result, value_col=value_col)
+        result = detect_run_chart_signals(result, value_col=value_col, shift_points=shift_points)
     else:
-        result = calculate_control_limits(
-            data,
-            chart_type=chart_type,
-            value_col=value_col,
-            subgroup_col=subgroup_col if chart_type.lower() in ("p", "u") else None,
-        )
-        result = detect_special_causes(result, value_col=value_col)
+        limit_options = dict(chart_type=chart_type, value_col=value_col,
+                             subgroup_col=subgroup_col, numerator_col=numerator_col)
+        if auto_rebase:
+            result = rebase_control_limits(
+                data, **limit_options, improvement_direction=improvement_direction,
+                baseline=baseline, period_min=period_min, method=rebase_method,
+                rebase_on=rebase_on, shift_rule_threshold=shift_points,
+            )
+        else:
+            result = calculate_control_limits(data, **limit_options)
+        result = detect_special_causes(result, value_col=value_col, shift_points=shift_points)
     
     # Gather statistics
     n_points = len(result)
-    mean_val = float(result["mean"].iloc[0])
-    ucl_val = float(result["ucl"].iloc[0]) if "ucl" in result.columns else None
-    lcl_val = float(result["lcl"].iloc[0]) if "lcl" in result.columns else None
+    mean_val = float(result["mean"].iloc[-1])
+    ucl_val = float(result["ucl"].iloc[-1]) if "ucl" in result.columns else None
+    lcl_val = float(result["lcl"].iloc[-1]) if "lcl" in result.columns else None
     
     # Determine variation
-    if is_run:
-        run_signal = result["run_signal"].to_numpy(dtype=bool)
-        if not run_signal.any():
-            variation = "Common-cause variation"
-        else:
-            values_arr = result[value_col].to_numpy(dtype=float)
-            median_arr = result["mean"].to_numpy(dtype=float)
-            last_sig = int(np.where(run_signal)[0][-1])
-            val_is_high = values_arr[last_sig] > median_arr[last_sig]
-            if improvement_direction == "high":
-                variation = "Special-cause variation — Improvement (high)" if val_is_high else "Special-cause variation — Concern (low)"
-            else:
-                variation = "Special-cause variation — Concern (high)" if val_is_high else "Special-cause variation — Improvement (low)"
-    else:
-        variation_type = determine_variation_type(
-            result, value_col=value_col, improvement_direction=improvement_direction
-        )
-        variation_labels = {
-            "common_cause": "Common-cause variation",
-            "improvement_low": "Special-cause variation — Improvement (low)",
-            "improvement_high": "Special-cause variation — Improvement (high)",
-            "concern_low": "Special-cause variation — Concern (low)",
-            "concern_high": "Special-cause variation — Concern (high)",
-        }
-        variation = variation_labels.get(variation_type, variation_type)
+    variation_type = determine_variation_type(
+        result, value_col=value_col, improvement_direction=improvement_direction
+    )
+    variation_labels = {
+        "common_cause": "Common-cause variation",
+        "improvement_low": "Special-cause variation — Improvement (low)",
+        "improvement_high": "Special-cause variation — Improvement (high)",
+        "concern_low": "Special-cause variation — Concern (low)",
+        "concern_high": "Special-cause variation — Concern (high)",
+        "neither_low": "Special-cause variation — Low (no improvement direction)",
+        "neither_high": "Special-cause variation — High (no improvement direction)",
+    }
+    variation = variation_labels.get(variation_type, variation_type)
     
     # Determine assurance
     if is_run or target is None:
@@ -1583,4 +1655,5 @@ def show_summary(
         "rules_triggered": rules_triggered,
         "signal_points": signal_points,
         "total_signals": len(signal_points),
+        "assumed_denominator": assumed_denominator,
     }

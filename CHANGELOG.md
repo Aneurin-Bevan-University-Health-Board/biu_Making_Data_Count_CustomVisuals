@@ -7,7 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-29
+
 ### Changed
+- **Python SPC rules** now match Qlik for two-in-three signals, phase-aware
+  shifts and trends, trend-first colours, target-independent colours and
+  latest-point variation. Plain SPC, Laney charts, zone-C boundaries and
+  optional t-chart event-count input are also supported. Existing t-chart
+  interval input remains the default. Stable shift now defaults to a 15-point
+  baseline, matching Qlik.
+- **Breaking:** p-chart inputs containing only integer zeros and ones are now
+  interpreted as proportions, not event counts. Supply an explicit numerator
+  and denominator when those values are counts.
 - **Qlik SPC charts** draw centre and control limit lines at full strength,
   including where limits are carried forward beyond their calculation period.
 - **Qlik SPC charts** support selecting displayed periods by clicking or
@@ -21,8 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes a point's colour; two-in-three counts points beyond the limits and
   treats a point on the centre line as below it; shift and trend runs restart
   at each rebase; charts with no improvement direction show a purple variation
-  icon when the latest point is special cause. The Python package is
-  unchanged.
+  icon when the latest point is special cause.
 - **Qlik auto-rebasing uses only the Stable Shift Algorithm**, with
   *Baseline points* (default 15) as the first set of limits. The simple-shift
   method and its *Rebase method* / *Rebase on* settings are removed: it worked
@@ -51,8 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   either direction lasts `period_min` points (default 21, 24 for monthly data)
   without reverting, and are then fixed to that calculation period and
   extended forwards, so earlier limits never change as data is added.
-  The Python visual draws extended limits lighter. The previous logic remains
-  available in Python as `method="legacy"`.
+  The previous logic remains available in Python as `method="legacy"`.
   `rebase_control_limits` adds an `in_calculation_period` column and a
   `rebase_log` in `result.attrs`.
 

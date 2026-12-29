@@ -58,6 +58,56 @@ def rebase_data():
 
 
 class TestPlotSpcChart:
+    def test_missing_denominator_uses_qlik_default_with_warning(self):
+        data = pd.DataFrame({"value": [10, 12, 8, 11]})
+        fig, ax = plot_spc_chart(data, "p")
+        assert any("assume 100" in text.get_text() for text in ax.texts)
+
+    def test_warning_limits_and_zone_c_can_be_shown(self, xmr_data):
+        fig, ax = plot_spc_chart(xmr_data, "xmr", show_warning_limits=True, show_zone_c=True)
+        labels = [text.get_text() for text in ax.get_legend().get_texts()]
+        assert "Warning limits" in labels and "Zone C (1 sigma)" in labels
+        assert len([line for line in ax.lines if line.get_linestyle() == ":"]) == 4
+
+    def test_t_chart_accepts_event_counts(self):
+        data = pd.DataFrame({"date": pd.to_datetime(["2024-01-01", "2024-01-04", "2024-01-10"]),
+                             "value": [1, 2, 1]})
+        fig, ax = plot_spc_chart(data, chart_type="t", x_col="date", t_input="counts")
+        points = [line.get_ydata()[0] for line in ax.lines if line.get_marker() == "o"]
+        assert points == [3, 0, 6]
+        assert ax.get_ylabel() == "Days between events"
+
+    def test_plain_chart_uses_neutral_legend_and_icon(self):
+        data = pd.DataFrame({"value": [10] * 15 + [100]})
+        fig, ax = plot_spc_chart(data, chart_type="XmR", improvement_direction=None, show_icons=True)
+        assert "Special cause" in [text.get_text() for text in ax.get_legend().get_texts()]
+        points = [line for line in ax.lines if line.get_marker() == "o"]
+        assert points[-1].get_color() == "#6424E2"
+        from matplotlib.offsetbox import AnnotationBbox
+        assert len([item for item in ax.get_children() if isinstance(item, AnnotationBbox)]) == 1
+        fig.canvas.draw()
+
+    def test_plain_run_chart_uses_neutral_signal_and_icon(self):
+        data = pd.DataFrame({"value": list(range(1, 9))})
+        fig, ax = plot_run_chart(data, improvement_direction=None, show_icons=True)
+        points = [line for line in ax.lines if line.get_marker() == "o"]
+        assert points[-1].get_color() == "#6424E2"
+        fig.canvas.draw()
+
+    def test_plain_summary_table_renders_neutral_icon(self):
+        data = pd.DataFrame({"value": [10] * 15 + [100]})
+        fig, ax = plot_mdc_summary_table([{"data": data, "improvement_direction": None}])
+        fig.canvas.draw()
+
+    def test_summary_table_accepts_rebasing(self):
+        data = pd.DataFrame({"value": [10, 12] * 8 + [30, 32] * 15})
+        fig, ax = plot_mdc_summary_table([{"data": data, "auto_rebase": True}])
+        fig.canvas.draw()
+
+    def test_run_chart_rejects_rebasing(self, xmr_data):
+        with pytest.raises(ValueError, match="Auto-rebasing"):
+            plot_spc_chart(xmr_data, "run", auto_rebase=True)
+
     def test_returns_fig_and_ax(self, xmr_data):
         fig, ax = plot_spc_chart(xmr_data, chart_type="XmR")
         assert isinstance(fig, matplotlib.figure.Figure)
@@ -300,12 +350,13 @@ class TestPlotSpcChartAutoRebase:
         with pytest.raises(ValueError, match="rebase_on"):
             plot_spc_chart(xmr_data, chart_type="XmR", rebase_on="sideways")
 
-    def test_stable_shift_draws_extended_limits_lighter(self):
+    def test_stable_shift_draws_extended_limits_at_full_strength(self):
         values = [10.0, 12.0] * 10 + [10.0] + [30.0, 32.0] * 15
         fig, ax = plot_spc_chart(
             pd.DataFrame({"value": values}), chart_type="XmR", auto_rebase=True
         )
-        assert any(line.get_alpha() == 0.4 for line in ax.lines)
+        limits = [line for line in ax.lines if line.get_label() in {"UCL / LCL", "Mean"}]
+        assert all(line.get_alpha() is None and line.get_drawstyle() == "steps-mid" for line in limits)
 
     def test_invalid_baseline_raises(self, xmr_data):
         with pytest.raises(ValueError, match="baseline"):

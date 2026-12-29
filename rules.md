@@ -251,8 +251,7 @@ How it works on the chart:
 
 * Each set of limits applies from where it starts to where the next one
   starts.
-* Limits drawn beyond the points they were calculated from are lighter (40%
-  opacity).
+* Limits drawn beyond their calculation period remain at full strength.
 * A dashed grey vertical line marks the start of each new set of limits.
 * For p and u charts, each set of limits has its own centre line (weighted by
   the denominators), its own σ for each point and, for p′ and u′, its own σz.
@@ -300,17 +299,17 @@ These differences are deliberate.
 
 ## 11. Where each version stands
 
-As of 9 December 2026:
+As of 29 December 2026:
 
-| Rule | Qlik 1.0.4 | Looker visuals | Python `abspc` |
+| Rule | Qlik 1.0.5 | Looker visuals | Python `abspc` 2.0.0 |
 |---|---|---|---|
 | One setting for shift and trend (default 8) | Yes | No: fixed at 8 and 6 | Yes |
-| R4 counts points beyond the control limits | Yes | No | No |
-| Shift and trend restart at a rebase | Yes | No | No |
-| The trend decides a point's colour | Yes | No | Partly: R1 points go by their side first |
-| The target never changes colours | Yes | No | No |
-| Variation icon from the latest point | Yes | No: uses the last special-cause point | No: uses the last special-cause point |
-| Plain chart when no direction is set | Yes | No | No |
+| R4 counts points beyond the control limits | Yes | No | Yes |
+| Shift and trend restart at a rebase | Yes | No | Yes |
+| The trend decides a point's colour | Yes | No | Yes |
+| The target never changes colours | Yes | No | Yes |
+| Variation icon from the latest point | Yes | No: uses the last special-cause point | Yes |
+| Plain chart when no direction is set | Yes | No | Yes |
 | Stable Shift rebasing with a baseline | Yes | Summary table only | Yes, plus an older method |
-| t chart built from counts per date | Yes | No: takes the gaps directly | No: takes the gaps directly |
+| t chart built from counts per date | Yes | No: takes the gaps directly | Yes, with `t_input="counts"`; existing interval input remains the default |
 | Named "I chart", with a title that can be hidden | Yes | No | Not applicable |
